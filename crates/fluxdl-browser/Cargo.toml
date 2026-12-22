@@ -1,0 +1,29 @@
+[package]
+name = "fluxdl-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+fluxdl-core = { path = "../fluxdl-core" }
+fluxdl-shields = { path = "../fluxdl-shields" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tao = { version = "0.38", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+wry = { version = "0.58", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = { version = "0.39", optional = true }
+windows-core = { version = "0.62", optional = true }
+
+[features]
+default = []
+gui = ["dep:tao", "dep:wry", "dep:webview2-com", "dep:windows-core"]

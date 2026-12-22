@@ -1,0 +1,12 @@
+[package]
+name = "fluxdl-shields"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"

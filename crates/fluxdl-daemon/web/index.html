@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>FluxDL — Multi-Protocol Downloader</title>
+<style>
+  :root {
+    --bg: #09090b;
+    --surface: rgba(24, 24, 27, 0.72);
+    --surface-hover: rgba(39, 39, 42, 0.85);
+    --border: rgba(255, 255, 255, 0.09);
+    --text: #fafafa;
+    --muted: #a1a1aa;
+    --accent: #f97316;
+    --accent-soft: rgba(249, 115, 22, 0.16);
+    --ok: #22c55e;
+    --warn: #eab308;
+    --err: #ef4444;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    background: radial-gradient(circle at 18% 0%, rgba(249,115,22,0.14), transparent 40%),
+                radial-gradient(circle at 85% 10%, rgba(56,189,248,0.10), transparent 36%),
+                var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    padding: 28px 20px 60px;
+  }
+  .shell { max-width: 960px; margin: 0 auto; }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 22px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 36px; height: 36px; border-radius: 11px;
+    background: linear-gradient(135deg, #fb923c, #ea580c);
+    display: grid; place-items: center; font-weight: 800; font-size: 17px;
+    box-shadow: 0 8px 24px rgba(249, 115, 22, 0.3);
+  }
+  .brand h1 { font-size: 19px; font-weight: 650; letter-spacing: -0.02em; }
+  .brand p { font-size: 12px; color: var(--muted); }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 12px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    backdrop-filter: blur(16px); font-size: 12px; color: var(--muted);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  .composer {
+    display: flex; gap: 10px; padding: 10px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); backdrop-filter: blur(22px);
+    box-shadow: 0 12px 40px rgba(0,0,0,0.35);
+    margin-bottom: 20px;
+  }
+  .composer input {
+    flex: 1; background: transparent; border: none; outline: none;
+    color: var(--text); font-size: 14px; padding: 8px 10px;
+  }
+  .composer select, .btn {
+    border-radius: 10px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.06); color: var(--text);
+    padding: 9px 14px; font-size: 13px; cursor: pointer;
+    transition: transform 140ms cubic-bezier(0.22,1,0.36,1), background 160ms ease;
+  }
+  .btn:hover, .composer select:hover { background: var(--surface-hover); }
+  .btn:active { transform: scale(0.97); }
+  .btn-primary {
+    background: linear-gradient(135deg, #fb923c, #ea580c);
+    border-color: transparent; font-weight: 600;
+  }
+  .btn-primary:hover { filter: brightness(1.06); }
+  .list { display: flex; flex-direction: column; gap: 12px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 16px 18px;
+    backdrop-filter: blur(20px);
+    transition: transform 180ms cubic-bezier(0.22,1,0.36,1), border-color 180ms ease;
+  }
+  .card:hover { transform: translateY(-1px); border-color: rgba(255,255,255,0.16); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;
+    padding: 3px 8px; border-radius: 999px;
+    background: var(--accent-soft); color: #fdba74; border: 1px solid rgba(249,115,22,0.28);
+  }
+  .bar {
+    height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08);
+    overflow: hidden; margin: 12px 0 9px;
+  }
+  .bar > div {
+    height: 100%; border-radius: 999px;
+    background: linear-gradient(90deg, #fb923c, #facc15);
+    transition: width 260ms cubic-bezier(0.22,1,0.36,1);
+  }
+  .meta { font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
+  .actions { display: flex; gap: 6px; }
+  .empty {
+    text-align: center; padding: 56px 20px; color: var(--muted);
+    background: var(--surface); border: 1px dashed var(--border);
+    border-radius: var(--radius);
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <div class="logo">F</div>
+      <div>
+        <h1>FluxDL</h1>
+        <p>Fast multi-protocol downloader &middot; Magnet &middot; Torrent &middot; HTTP &middot; FTP &middot; Video</p>
+      </div>
+    </div>
+    <div class="status-pill"><span class="dot" id="wsDot"></span><span id="wsText">Connecting</span></div>
+  </header>
+
+  <form class="composer" id="addForm">
+    <input id="urlInput" placeholder="Paste magnet:, .torrent, http(s)://, ftp://, or video URL..." required />
+    <select id="modeSelect">
+      <option value="auto">Auto</option>
+      <option value="http">HTTP</option>
+      <option value="video">Video (yt-dlp)</option>
+      <option value="torrent">Torrent</option>
+    </select>
+    <button class="btn btn-primary" type="submit">Download</button>
+  </form>
+
+  <div class="list" id="taskList"></div>
+</div>
+<script>
+const TOKEN = "__FLUXDL_TOKEN__";
+const headers = { "Authorization": `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+const tasks = new Map();
+
+function fmtBytes(n) {
+  if (!n && n !== 0) return "—";
+  const u = ["B","KB","MB","GB","TB"];
+  let i = 0, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(i ? 1 : 0)} ${u[i]}`;
+}
+
+function render() {
+  const list = document.getElementById("taskList");
+  const items = Array.from(tasks.values()).sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
+  if (!items.length) {
+    list.innerHTML = `<div class="empty">No downloads yet. Paste any link above or send one from the Chrome extension / FluxDL Browser.</div>`;
+    return;
+  }
+  list.innerHTML = items.map(t => {
+    const pct = t.total_bytes ? Math.min(100, (t.downloaded_bytes / t.total_bytes) * 100) : (t.status.state === "completed" ? 100 : 0);
+    const state = t.status.state;
+    const isPaused = state === "paused" || state === "failed";
+    const errText = state === "failed" ? ` · Error: ${t.status.error}` : "";
+    return `<div class="card">
+      <div class="row">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          <span class="badge">${t.protocol}</span>
+          <span class="name" title="${t.url}">${t.name}</span>
+        </div>
+        <div class="actions">
+          ${state === "completed" ? "" : `<button class="btn" onclick="toggle('${t.id}', ${isPaused})">${isPaused ? "Resume" : "Pause"}</button>`}
+          <button class="btn" onclick="removeTask('${t.id}')">Remove</button>
+        </div>
+      </div>
+      <div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>
+      <div class="meta">
+        <span>${state.toUpperCase()}</span>
+        <span>${pct.toFixed(1)}%</span>
+        <span>${fmtBytes(t.downloaded_bytes)} / ${t.total_bytes ? fmtBytes(t.total_bytes) : "?"}</span>
+        <span>${t.download_speed_bps ? fmtBytes(t.download_speed_bps) + "/s" : "0 B/s"}</span>
+        <span>${t.peers_or_connections || 0} conn</span>
+        ${errText ? `<span style="color:#fca5a5">${errText}</span>` : ""}
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function toggle(id, resume) {
+  await fetch(`/api/tasks/${id}/${resume ? "resume" : "pause"}`, { method: "POST", headers });
+}
+async function removeTask(id) {
+  await fetch(`/api/tasks/${id}`, { method: "DELETE", headers });
+}
+
+document.getElementById("addForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const url = document.getElementById("urlInput").value.trim();
+  const mode = document.getElementById("modeSelect").value;
+  if (!url) return;
+  const res = await fetch("/api/tasks", { method: "POST", headers, body: JSON.stringify({ url, mode }) });
+  if (res.ok) document.getElementById("urlInput").value = "";
+});
+
+function connectWs() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/api/ws?token=${encodeURIComponent(TOKEN)}`);
+  ws.onopen = () => { document.getElementById("wsText").textContent = "Live"; document.getElementById("wsDot").style.background = "#22c55e"; };
+  ws.onclose = () => { document.getElementById("wsText").textContent = "Reconnecting"; document.getElementById("wsDot").style.background = "#eab308"; setTimeout(connectWs, 1500); };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.event === "snapshot") { tasks.clear(); msg.tasks.forEach(t => tasks.set(t.id, t)); }
+    else if (msg.event === "task_updated") tasks.set(msg.task.id, msg.task);
+    else if (msg.event === "task_removed") tasks.delete(msg.id);
+    render();
+  };
+}
+connectWs();
+</script>
+</body>
+</html>

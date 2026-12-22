@@ -1,0 +1,8 @@
+/target
+.amplify/
+.secrets/
+.gravitas/
+amplify.local.json
+*.log
+*.tmp
+.DS_Store

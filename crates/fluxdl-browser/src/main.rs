@@ -1,0 +1,1830 @@
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+
+#[cfg(any(feature = "gui", test))]
+mod auth;
+#[cfg(feature = "gui")]
+mod pages;
+mod shields_bridge;
+mod storage;
+
+use anyhow::Result;
+use fluxdl_core::AppConfig;
+use fluxdl_shields::ShieldsEngine;
+use shields_bridge::BrowserController;
+use storage::BrowserStore;
+
+pub const TOOLBAR_HTML: &str = include_str!("../ui/toolbar.html");
+#[allow(dead_code)]
+pub const NEWTAB_HTML: &str = include_str!("../ui/newtab.html");
+
+fn load_controller(store: &BrowserStore) -> BrowserController {
+    let cache = AppConfig::cache_dir()
+        .map(|d| d.join("adblock.bin"))
+        .unwrap_or_else(|_| std::path::PathBuf::from("adblock.bin"));
+    let mut ctrl = BrowserController::new(ShieldsEngine::load_or_baseline(&cache));
+    ctrl.set_search_engine(store.data.settings.search_engine);
+    ctrl.set_global_enabled(store.data.settings.block_ads_globally);
+    ctrl.set_disabled_hosts(store.data.disabled_shield_hosts.iter());
+    ctrl
+}
+
+fn load_store() -> BrowserStore {
+    let path = AppConfig::data_dir()
+        .map(|d| d.join("browser_data.json"))
+        .unwrap_or_else(|_| std::path::PathBuf::from("browser_data.json"));
+    BrowserStore::load_or_create(path)
+}
+
+fn fetch_and_save_filter_lists() -> Result<usize> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let lists: Vec<String> = rt.block_on(async {
+        let client = reqwest::Client::builder()
+            .user_agent("FluxDL-Shields/1.0")
+            .timeout(std::time::Duration::from_secs(25))
+            .build()?;
+        let mut out = Vec::new();
+        for (name, url) in fluxdl_shields::DEFAULT_FILTER_LISTS {
+            match client.get(*url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(text) = resp.text().await {
+                        if !text.is_empty() {
+                            eprintln!("[Shields] Downloaded {name} ({} bytes)", text.len());
+                            out.push(text);
+                        }
+                    }
+                }
+                Ok(resp) => eprintln!("[Shields] Failed {name}: HTTP {}", resp.status()),
+                Err(e) => eprintln!("[Shields] Failed {name}: {e}"),
+            }
+        }
+        Ok::<Vec<String>, anyhow::Error>(out)
+    })?;
+    if lists.is_empty() {
+        anyhow::bail!("Could not download any filter lists");
+    }
+    let engine = fluxdl_shields::ShieldsEngine::from_merged_lists(&lists);
+    let count = engine.rule_count();
+    let cache = AppConfig::cache_dir()
+        .map(|d| d.join("adblock.bin"))
+        .unwrap_or_else(|_| std::path::PathBuf::from("adblock.bin"));
+    engine.save_cache(&cache)?;
+    Ok(count)
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("--check") => {
+            let target = args
+                .get(2)
+                .map(String::as_str)
+                .unwrap_or("http://example.com/?utm_source=test");
+            let store = load_store();
+            let mut ctrl = load_controller(&store);
+            let action = ctrl.handle_navigation(target);
+            let shields = ctrl.stats_for_url(target);
+            let out = serde_json::json!({
+                "action": action,
+                "shields": shields,
+            });
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            return Ok(());
+        }
+        Some("--check-subresource") => {
+            let page_url = args
+                .get(2)
+                .map(String::as_str)
+                .unwrap_or("https://example.com/");
+            let sub_url = args
+                .get(3)
+                .map(String::as_str)
+                .unwrap_or("https://doubleclick.net/ad.js");
+            let rtype = args.get(4).map(String::as_str).unwrap_or("script");
+            let store = load_store();
+            let mut ctrl = load_controller(&store);
+            let blocked = ctrl.should_block_subresource(sub_url, page_url, rtype);
+            let out = serde_json::json!({
+                "page_url": page_url,
+                "url": sub_url,
+                "resource_type": rtype,
+                "blocked": blocked,
+                "shields": ctrl.stats_for_url(page_url),
+            });
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            return Ok(());
+        }
+        Some("--check-toggle") => {
+            let target = args
+                .get(2)
+                .map(String::as_str)
+                .unwrap_or("https://example.com/");
+            let enabled = args.get(3).map(String::as_str) != Some("off");
+            let store = load_store();
+            let mut ctrl = load_controller(&store);
+            let stats = ctrl.toggle_shields_for_url(target, enabled);
+            println!("{}", serde_json::to_string_pretty(&stats)?);
+            return Ok(());
+        }
+        Some("--update-filters") => {
+            let count = fetch_and_save_filter_lists()?;
+            println!("{}", serde_json::json!({ "ok": true, "rule_count": count }));
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    run_browser()
+}
+
+#[cfg(feature = "gui")]
+mod gui {
+    use super::*;
+    use crate::shields_bridge::{
+        is_internal_page, BrowserAction, INTERNAL_BOOKMARKS, INTERNAL_HISTORY, INTERNAL_LOGIN,
+        INTERNAL_NEWTAB, INTERNAL_SETTINGS,
+    };
+    use crate::storage::{SearchEngine, UserProfile};
+    use chrono::Utc;
+    use fluxdl_core::types::{AddLinkRequest, AddMode};
+    use serde::Deserialize;
+    use std::cell::RefCell;
+    use std::net::{SocketAddr, TcpStream};
+    use std::rc::Rc;
+    use std::time::Duration;
+    use tao::{
+        dpi::{LogicalPosition, LogicalSize},
+        event::{Event, WindowEvent},
+        event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+        window::{Window, WindowBuilder},
+    };
+    use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+
+    const TOOLBAR_HEIGHT: f64 = 114.0;
+    const KESTREL_ICON_RGBA: &[u8] = include_bytes!("../assets/kestrel_64.rgba");
+
+    const SHORTCUT_GUARD_JS: &str = r#"(function(){
+      if (window.__fluxdlShortcuts) return;
+      window.__fluxdlShortcuts = true;
+      window.addEventListener("keydown", function(e){
+        if (e.ctrlKey || e.metaKey) {
+          var k = (e.key || "").toLowerCase();
+          var act = null;
+          if (e.shiftKey && k === "t") act = "reopen_tab";
+          else if (e.shiftKey && k === "n") act = "new_incognito_tab";
+          else if (k === "t") act = "newtab";
+          else if (k === "w") act = "close_tab";
+          else if (k === "l") act = "focus_omnibox";
+          else if (k === "f") act = "find";
+          else if (k === "r") act = "reload";
+          else if (k === "d") act = "toggle_bookmark";
+          else if (k === "h") act = "history";
+          else if (k === "b") act = "bookmarks";
+          else if (k === "j") act = "downloads";
+          else if (k === "tab") act = "next_tab";
+          if (act) {
+            e.preventDefault();
+            if (window.ipc && window.ipc.postMessage) {
+              window.ipc.postMessage(JSON.stringify({ type: "shortcut", action: act }));
+            }
+          }
+        } else if (e.key === "F5") {
+          e.preventDefault();
+          if (window.ipc && window.ipc.postMessage) {
+            window.ipc.postMessage(JSON.stringify({ type: "shortcut", action: "reload" }));
+          }
+        }
+      }, true);
+    })();"#;
+
+    const FIND_IN_PAGE_JS: &str = r#"(function(){
+      var existing = document.getElementById('kestrel-find-bar');
+      if (existing) {
+        var inp = existing.querySelector('input');
+        if (inp) { inp.focus(); inp.select(); }
+        return;
+      }
+      var bar = document.createElement('div');
+      bar.id = 'kestrel-find-bar';
+      bar.style.cssText = 'position:fixed;top:12px;right:16px;z-index:2147483647;display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:12px;background:#1a1d24;border:1px solid rgba(255,255,255,0.16);box-shadow:0 12px 32px rgba(0,0,0,0.45);font-family:Segoe UI,sans-serif;color:#f3f4f6;';
+      var input = document.createElement('input');
+      input.type = 'text';
+      input.placeholder = 'Find in page...';
+      input.style.cssText = 'width:180px;background:#0e1015;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:5px 8px;color:#f3f4f6;font-size:12.5px;outline:none;';
+      var mkBtn = function(label, title) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.title = title;
+        b.style.cssText = 'width:24px;height:24px;border-radius:6px;border:none;background:rgba(255,255,255,0.06);color:#f3f4f6;cursor:pointer;font-size:12px;';
+        return b;
+      };
+      var prev = mkBtn('\u25B2', 'Previous (Shift+Enter)');
+      var next = mkBtn('\u25BC', 'Next (Enter)');
+      var close = mkBtn('\u00D7', 'Close (Esc)');
+      var runFind = function(back) {
+        var q = input.value;
+        if (!q || !window.find) return;
+        window.find(q, false, !!back, true, false, false, false);
+      };
+      input.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter') { e.preventDefault(); runFind(e.shiftKey); }
+        else if (e.key === 'Escape') { e.preventDefault(); bar.remove(); }
+      });
+      prev.onclick = function() { runFind(true); };
+      next.onclick = function() { runFind(false); };
+      close.onclick = function() { bar.remove(); };
+      bar.appendChild(input);
+      bar.appendChild(prev);
+      bar.appendChild(next);
+      bar.appendChild(close);
+      document.body.appendChild(bar);
+      input.focus();
+    })();"#;
+
+    const READER_MODE_JS: &str = r#"(function(){
+      const existing = document.getElementById('fluxdl-reader-overlay');
+      if (existing) { existing.remove(); document.body.style.overflow = ''; return; }
+      const src = document.querySelector('article, main, [role="main"]') || document.body;
+      const clone = src.cloneNode(true);
+      clone.querySelectorAll('script, style, nav, aside, footer, header, iframe, form, [role="banner"], [role="navigation"], [data-ad-slot]').forEach(el => el.remove());
+      const wrap = document.createElement('div');
+      wrap.id = 'fluxdl-reader-overlay';
+      wrap.style.cssText = 'position:fixed;inset:0;z-index:2147483647;overflow-y:auto;background:#101015;color:#e4e4e7;font-family:Georgia,serif;font-size:19px;line-height:1.75;padding:48px 20px;';
+      const inner = document.createElement('div');
+      inner.style.cssText = 'max-width:740px;margin:0 auto;';
+      const bar = document.createElement('div');
+      bar.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;font-family:Segoe UI,sans-serif;font-size:13px;color:#a1a1aa;';
+      const label = document.createElement('span');
+      label.textContent = 'Kestrel Reader';
+      const close = document.createElement('button');
+      close.textContent = 'Exit Reader Mode';
+      close.style.cssText = 'padding:6px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.18);background:#18181f;color:#fafafa;cursor:pointer;';
+      close.onclick = () => { wrap.remove(); document.body.style.overflow = ''; };
+      bar.appendChild(label);
+      bar.appendChild(close);
+      const h1 = document.createElement('h1');
+      h1.textContent = document.title || 'Article';
+      h1.style.cssText = 'font-family:Segoe UI,sans-serif;font-size:32px;line-height:1.25;margin-bottom:20px;color:#fafafa;';
+      inner.appendChild(bar);
+      inner.appendChild(h1);
+      inner.appendChild(clone);
+      wrap.appendChild(inner);
+      document.body.style.overflow = 'hidden';
+      document.body.appendChild(wrap);
+    })();"#;
+
+    #[derive(Debug)]
+    enum BrowserEvent {
+        Navigate { tab_id: u64, raw: String },
+        LoadUrl { tab_id: u64, url: String },
+        NewTab(Option<String>),
+        NewIncognitoTab(Option<String>),
+        ReopenClosedTab,
+        SwitchTab(u64),
+        CloseTab(u64),
+        CloseActiveTab,
+        NextTab,
+        Back,
+        Forward,
+        Reload,
+        FocusOmnibox,
+        FindInPage,
+        Suggest(String),
+        OpenDownloads,
+        DownloadVideo,
+        OpenInternal(String),
+        ToggleShields,
+        ToggleBookmark,
+        ToggleReaderMode,
+        UpdateFilters,
+        FiltersUpdated { rule_count: usize },
+        AddBookmark { url: String, title: String },
+        RemoveBookmark(String),
+        RemoveHistory(String),
+        ClearHistory,
+        ResetAllowlist,
+        UpdateSettings {
+            search_engine: SearchEngine,
+            block_ads_globally: bool,
+            intercept_downloads: bool,
+            google_client_id: Option<String>,
+        },
+        GoogleSignIn { client_id: String },
+        GoogleSignInDone(UserProfile),
+        LocalSignIn { name: String, email: String },
+        SignOut,
+        TitleChanged { tab_id: u64, title: String },
+        PageFinished { tab_id: u64, url: String },
+        DownloadCompleted { ok: bool, name: String },
+        Toast { text: String, warn: bool },
+        SyncToolbar,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum ToolbarMsg {
+        Navigate { url: String },
+        Back,
+        Forward,
+        Reload,
+        Newtab,
+        NewIncognitoTab,
+        ReopenTab,
+        SwitchTab { id: u64 },
+        CloseTab { id: u64 },
+        CloseActiveTab,
+        NextTab,
+        Find,
+        Suggest { query: String },
+        Downloads,
+        DownloadVideo,
+        OpenPage { page: String },
+        ToggleShields,
+        ToggleBookmark,
+        ToggleReader,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum PageMsg {
+        Shortcut { action: String },
+        PageNavigate { url: String },
+        PageOpenDownloads,
+        AddBookmark { url: String, title: String },
+        RemoveBookmark { id: String },
+        RemoveHistory { url: String },
+        ClearHistory,
+        ResetAllowlist,
+        UpdateFilters,
+        UpdateSettings {
+            search_engine: SearchEngine,
+            block_ads_globally: bool,
+            intercept_downloads: bool,
+            #[serde(default)]
+            google_client_id: Option<String>,
+        },
+        GoogleSignIn { client_id: String },
+        LocalSignIn { name: String, email: String },
+        SignOut,
+    }
+
+    struct Tab {
+        id: u64,
+        webview: WebView,
+        url: Rc<RefCell<String>>,
+        expect_internal_data: Rc<RefCell<bool>>,
+        title: String,
+        last_redirect: Rc<RefCell<Option<String>>>,
+        incognito: bool,
+    }
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect {
+            position: LogicalPosition::new(x, y).into(),
+            size: LogicalSize::new(w.max(1.0), h.max(1.0)).into(),
+        }
+    }
+
+    fn is_daemon_url(url: &str, port: u16) -> bool {
+        url.starts_with(&format!("http://127.0.0.1:{port}"))
+            || url.starts_with(&format!("http://localhost:{port}"))
+    }
+
+    fn is_inert_scheme(url: &str) -> bool {
+        url.starts_with("about:") || url.starts_with("data:") || url.starts_with("blob:")
+    }
+
+    fn daemon_is_listening(port: u16) -> bool {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+    }
+
+    fn internal_html(page: &str) -> (&'static str, &'static str) {
+        match page {
+            INTERNAL_BOOKMARKS => (pages::BOOKMARKS_HTML, "Bookmarks"),
+            INTERNAL_HISTORY => (pages::HISTORY_HTML, "History"),
+            INTERNAL_SETTINGS => (pages::SETTINGS_HTML, "Settings"),
+            INTERNAL_LOGIN => (pages::LOGIN_HTML, "Account"),
+            _ => (pages::NEWTAB_HTML, "New Tab"),
+        }
+    }
+
+    fn render_internal_page(tab: &Tab, store: &BrowserStore, ctrl: &BrowserController) {
+        let url = tab.url.borrow().clone();
+        if !is_internal_page(&url) {
+            return;
+        }
+        let mut hosts: Vec<String> = store.data.disabled_shield_hosts.iter().cloned().collect();
+        hosts.sort();
+        let payload = serde_json::json!({
+            "bookmarks": store.data.bookmarks,
+            "history": store.data.history,
+            "settings": store.data.settings,
+            "totals": store.data.totals,
+            "disabledHosts": hosts,
+            "globalEnabled": ctrl.global_enabled(),
+            "ruleCount": ctrl.rule_count(),
+            "profile": store.data.profile,
+        });
+        if let Ok(json) = serde_json::to_string(&payload) {
+            let js = format!("window.fluxdlPage && window.fluxdlPage.render({json});");
+            let _ = tab.webview.evaluate_script(&js);
+        }
+    }
+
+    fn sync_toolbar(
+        toolbar: &WebView,
+        window: &Window,
+        tabs: &[Tab],
+        active_id: u64,
+        ctrl: &BrowserController,
+        store: &BrowserStore,
+        toast: Option<(&str, bool)>,
+    ) {
+        let active = tabs.iter().find(|t| t.id == active_id);
+        let active_url = active
+            .map(|t| t.url.borrow().clone())
+            .unwrap_or_else(|| INTERNAL_NEWTAB.to_string());
+        let active_title = active.map(|t| t.title.as_str()).unwrap_or("New Tab");
+
+        window.set_title(&format!("{active_title} — Kestrel"));
+
+        let stats = if is_internal_page(&active_url) {
+            fluxdl_shields::HostShieldStats {
+                shields_up: ctrl.global_enabled(),
+                blocked_requests: store.data.totals.blocked_requests,
+                upgraded_https: store.data.totals.upgraded_https,
+                stripped_params: store.data.totals.stripped_params,
+            }
+        } else {
+            ctrl.stats_for_url(&active_url)
+        };
+
+        let is_https = is_internal_page(&active_url)
+            || active_url.starts_with("https://")
+            || active_url.starts_with("http://127.0.0.1");
+        let bookmarked = !is_internal_page(&active_url) && store.is_bookmarked(&active_url);
+
+        let tab_list: Vec<serde_json::Value> = tabs
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "id": t.id,
+                    "title": t.title,
+                    "url": *t.url.borrow(),
+                    "incognito": t.incognito,
+                })
+            })
+            .collect();
+
+        let mut payload = serde_json::json!({
+            "tabs": tab_list,
+            "bookmarks": store.data.bookmarks,
+            "activeId": active_id,
+            "url": active_url,
+            "blocked": stats.blocked_requests,
+            "shieldsUp": stats.shields_up,
+            "isHttps": is_https,
+            "bookmarked": bookmarked,
+            "incognito": active.map(|t| t.incognito).unwrap_or(false),
+            "profile": store.data.profile,
+        });
+        if let Some((msg, warn)) = toast {
+            payload["toast"] = serde_json::Value::String(msg.to_string());
+            payload["toastWarn"] = serde_json::Value::Bool(warn);
+        }
+        if let Ok(json) = serde_json::to_string(&payload) {
+            let script = format!("window.fluxdlToolbar && window.fluxdlToolbar.update({json});");
+            let _ = toolbar.evaluate_script(&script);
+        }
+    }
+
+    fn forward_to_daemon_with_mode(
+        url: String,
+        mode: AddMode,
+        label: String,
+        proxy: EventLoopProxy<BrowserEvent>,
+    ) {
+        std::thread::spawn(move || {
+            let cfg = match AppConfig::load_or_create() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = proxy.send_event(BrowserEvent::Toast {
+                        text: format!("Config error: {e}"),
+                        warn: true,
+                    });
+                    return;
+                }
+            };
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = proxy.send_event(BrowserEvent::Toast {
+                        text: format!("Runtime error: {e}"),
+                        warn: true,
+                    });
+                    return;
+                }
+            };
+            let endpoint = format!("http://127.0.0.1:{}/api/tasks", cfg.port);
+            let req_body = AddLinkRequest {
+                url,
+                mode,
+                dest_dir: None,
+                connections: Some(cfg.max_http_connections.max(16)),
+            };
+            let res = rt.block_on(async {
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(3))
+                    .build()?;
+                client
+                    .post(&endpoint)
+                    .bearer_auth(&cfg.auth_token)
+                    .json(&req_body)
+                    .send()
+                    .await
+            });
+            match res {
+                Ok(r) if r.status().is_success() => {
+                    let _ = proxy.send_event(BrowserEvent::Toast {
+                        text: format!("Queued {label} in FluxDL"),
+                        warn: false,
+                    });
+                }
+                Ok(r) => {
+                    let _ = proxy.send_event(BrowserEvent::Toast {
+                        text: format!("FluxDL rejected ({})", r.status()),
+                        warn: true,
+                    });
+                }
+                Err(_) => {
+                    let _ = proxy.send_event(BrowserEvent::Toast {
+                        text: format!("FluxDL daemon offline (port {})", cfg.port),
+                        warn: true,
+                    });
+                }
+            }
+        });
+    }
+
+    fn forward_to_daemon(url: String, label: String, proxy: EventLoopProxy<BrowserEvent>) {
+        forward_to_daemon_with_mode(url, AddMode::Auto, label, proxy);
+    }
+
+    #[cfg(target_os = "windows")]
+    fn attach_network_adblock(
+        webview: &WebView,
+        tab_url: Rc<RefCell<String>>,
+        ctrl: Rc<RefCell<BrowserController>>,
+        store: Rc<RefCell<BrowserStore>>,
+        daemon_port: u16,
+        proxy: EventLoopProxy<BrowserEvent>,
+    ) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+        };
+        use webview2_com::{take_pwstr, WebResourceRequestedEventHandler};
+        use windows_core::{w, PWSTR};
+        use wry::WebViewExtWindows;
+
+        let _ = webview.set_theme(wry::Theme::Dark);
+        let core = webview.webview();
+        let env = webview.environment();
+
+        unsafe {
+            let _ = core.AddWebResourceRequestedFilter(
+                w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            );
+            let mut token = 0i64;
+            let _ = core.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                    let _ = args.ResourceContext(&mut ctx);
+                    if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                        return Ok(());
+                    }
+                    let Ok(req) = args.Request() else {
+                        return Ok(());
+                    };
+                    let mut uri_ptr = PWSTR::null();
+                    if req.Uri(&mut uri_ptr).is_err() || uri_ptr.is_null() {
+                        return Ok(());
+                    }
+                    let uri = take_pwstr(uri_ptr);
+                    if is_inert_scheme(&uri) || is_daemon_url(&uri, daemon_port) {
+                        return Ok(());
+                    }
+                    let page_url = tab_url.borrow().clone();
+                    if is_internal_page(&page_url) || is_daemon_url(&page_url, daemon_port) {
+                        return Ok(());
+                    }
+                    let rtype = if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT {
+                        "script"
+                    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE {
+                        "image"
+                    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET {
+                        "stylesheet"
+                    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT {
+                        "font"
+                    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA {
+                        "media"
+                    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+                        || ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH
+                    {
+                        "xmlhttprequest"
+                    } else {
+                        "other"
+                    };
+
+                    let blocked = ctrl
+                        .borrow_mut()
+                        .should_block_subresource(&uri, &page_url, rtype);
+                    if blocked {
+                        store.borrow_mut().add_blocked(1);
+                        if let Ok(resp) =
+                            env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))
+                        {
+                            let _ = args.SetResponse(&resp);
+                        }
+                        let _ = proxy.send_event(BrowserEvent::SyncToolbar);
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn attach_network_adblock(
+        _webview: &WebView,
+        _tab_url: Rc<RefCell<String>>,
+        _ctrl: Rc<RefCell<BrowserController>>,
+        _store: Rc<RefCell<BrowserStore>>,
+        _daemon_port: u16,
+        _proxy: EventLoopProxy<BrowserEvent>,
+    ) {
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_tab(
+        id: u64,
+        window: &Window,
+        web_context: &mut WebContext,
+        ctrl: &Rc<RefCell<BrowserController>>,
+        store: &Rc<RefCell<BrowserStore>>,
+        daemon_port: u16,
+        proxy: &EventLoopProxy<BrowserEvent>,
+        initial_input: Option<String>,
+        visible: bool,
+        incognito: bool,
+    ) -> Result<Tab> {
+        let scale = window.scale_factor();
+        let logical = window.inner_size().to_logical::<f64>(scale);
+        let bounds = rect(
+            0.0,
+            TOOLBAR_HEIGHT,
+            logical.width,
+            (logical.height - TOOLBAR_HEIGHT).max(1.0),
+        );
+
+        let url_state = Rc::new(RefCell::new(INTERNAL_NEWTAB.to_string()));
+        let expect_internal_data = Rc::new(RefCell::new(false));
+        let last_redirect = Rc::new(RefCell::new(Option::<String>::None));
+
+        let base_script = format!(
+            "{SHORTCUT_GUARD_JS}\n{}",
+            ctrl.borrow().injection_script_for("https://example.com/")
+        );
+
+        let url_ipc = Rc::clone(&url_state);
+        let proxy_ipc = proxy.clone();
+        let url_nav = Rc::clone(&url_state);
+        let expect_nav = Rc::clone(&expect_internal_data);
+        let redirect_nav = Rc::clone(&last_redirect);
+        let ctrl_nav = Rc::clone(ctrl);
+        let store_nav = Rc::clone(store);
+        let proxy_nav = proxy.clone();
+        let proxy_win = proxy.clone();
+        let proxy_title = proxy.clone();
+        let proxy_load = proxy.clone();
+        let proxy_dl = proxy.clone();
+        let proxy_dl_done = proxy.clone();
+        let store_dl = Rc::clone(store);
+
+        let base_builder = if incognito {
+            WebViewBuilder::new().with_incognito(true)
+        } else {
+            WebViewBuilder::new_with_web_context(web_context)
+        };
+        let builder = base_builder
+            .with_bounds(bounds)
+            .with_visible(visible)
+            .with_devtools(true)
+            .with_clipboard(true)
+            .with_hotkeys_zoom(true)
+            .with_back_forward_navigation_gestures(true)
+            .with_initialization_script(&base_script)
+            .with_ipc_handler(move |req| {
+                let Ok(msg) = serde_json::from_str::<PageMsg>(req.body()) else {
+                    return;
+                };
+                if let PageMsg::Shortcut { action } = msg {
+                    let ev = match action.as_str() {
+                        "newtab" => Some(BrowserEvent::NewTab(None)),
+                        "new_incognito_tab" => Some(BrowserEvent::NewIncognitoTab(None)),
+                        "reopen_tab" => Some(BrowserEvent::ReopenClosedTab),
+                        "close_tab" => Some(BrowserEvent::CloseActiveTab),
+                        "focus_omnibox" => Some(BrowserEvent::FocusOmnibox),
+                        "find" => Some(BrowserEvent::FindInPage),
+                        "reload" => Some(BrowserEvent::Reload),
+                        "toggle_bookmark" => Some(BrowserEvent::ToggleBookmark),
+                        "history" => Some(BrowserEvent::OpenInternal(INTERNAL_HISTORY.to_string())),
+                        "bookmarks" => {
+                            Some(BrowserEvent::OpenInternal(INTERNAL_BOOKMARKS.to_string()))
+                        }
+                        "downloads" => Some(BrowserEvent::OpenDownloads),
+                        "next_tab" => Some(BrowserEvent::NextTab),
+                        _ => None,
+                    };
+                    if let Some(ev) = ev {
+                        let _ = proxy_ipc.send_event(ev);
+                    }
+                    return;
+                }
+
+                // Restrict privileged internal-page IPC strictly to fluxdl:// pages.
+                if !is_internal_page(&url_ipc.borrow()) {
+                    return;
+                }
+                let ev = match msg {
+                    PageMsg::PageNavigate { url } => BrowserEvent::Navigate { tab_id: id, raw: url },
+                    PageMsg::PageOpenDownloads => BrowserEvent::OpenDownloads,
+                    PageMsg::AddBookmark { url, title } => BrowserEvent::AddBookmark { url, title },
+                    PageMsg::RemoveBookmark { id } => BrowserEvent::RemoveBookmark(id),
+                    PageMsg::RemoveHistory { url } => BrowserEvent::RemoveHistory(url),
+                    PageMsg::ClearHistory => BrowserEvent::ClearHistory,
+                    PageMsg::ResetAllowlist => BrowserEvent::ResetAllowlist,
+                    PageMsg::UpdateFilters => BrowserEvent::UpdateFilters,
+                    PageMsg::UpdateSettings {
+                        search_engine,
+                        block_ads_globally,
+                        intercept_downloads,
+                        google_client_id,
+                    } => BrowserEvent::UpdateSettings {
+                        search_engine,
+                        block_ads_globally,
+                        intercept_downloads,
+                        google_client_id,
+                    },
+                    PageMsg::GoogleSignIn { client_id } => {
+                        BrowserEvent::GoogleSignIn { client_id }
+                    }
+                    PageMsg::LocalSignIn { name, email } => {
+                        BrowserEvent::LocalSignIn { name, email }
+                    }
+                    PageMsg::SignOut => BrowserEvent::SignOut,
+                    PageMsg::Shortcut { .. } => unreachable!(),
+                };
+                let _ = proxy_ipc.send_event(ev);
+            })
+            .with_navigation_handler(move |url| {
+                if url.starts_with("data:text/html") && *expect_nav.borrow() {
+                    // Keep the logical fluxdl:// URL when WebView2 loads our own HTML via load_html/with_html.
+                    *expect_nav.borrow_mut() = false;
+                    let _ = proxy_nav.send_event(BrowserEvent::SyncToolbar);
+                    return true;
+                }
+                if is_inert_scheme(&url) {
+                    if !(*expect_nav.borrow() && url == "about:blank") {
+                        *expect_nav.borrow_mut() = false;
+                        *url_nav.borrow_mut() = url;
+                        let _ = proxy_nav.send_event(BrowserEvent::SyncToolbar);
+                    }
+                    return true;
+                }
+                if is_daemon_url(&url, daemon_port) {
+                    *expect_nav.borrow_mut() = false;
+                    *url_nav.borrow_mut() = url;
+                    let _ = proxy_nav.send_event(BrowserEvent::SyncToolbar);
+                    return true;
+                }
+                *expect_nav.borrow_mut() = false;
+                match ctrl_nav.borrow_mut().handle_navigation(&url) {
+                    BrowserAction::ShowInternal { page } => {
+                        let _ = proxy_nav.send_event(BrowserEvent::LoadUrl {
+                            tab_id: id,
+                            url: page,
+                        });
+                        false
+                    }
+                    BrowserAction::BlockedByShields { reason, .. } => {
+                        eprintln!("[Shields] Blocked {url}: {reason}");
+                        store_nav.borrow_mut().add_blocked(1);
+                        let _ = proxy_nav.send_event(BrowserEvent::Toast {
+                            text: "Blocked by Shields".to_string(),
+                            warn: true,
+                        });
+                        let _ = proxy_nav.send_event(BrowserEvent::SyncToolbar);
+                        false
+                    }
+                    BrowserAction::SendToDownloader {
+                        url: target,
+                        protocol,
+                    } => {
+                        forward_to_daemon(target, format!("{protocol:?}"), proxy_nav.clone());
+                        false
+                    }
+                    BrowserAction::Navigate {
+                        url: target,
+                        upgraded_https,
+                        stripped_params,
+                        ..
+                    } => {
+                        if upgraded_https {
+                            store_nav.borrow_mut().add_upgraded(1);
+                        }
+                        if stripped_params > 0 {
+                            store_nav.borrow_mut().add_stripped(stripped_params as u64);
+                        }
+                        let already = redirect_nav.borrow().as_deref() == Some(&target);
+                        if target != url && !already {
+                            *redirect_nav.borrow_mut() = Some(target.clone());
+                            *url_nav.borrow_mut() = target.clone();
+                            let _ = proxy_nav.send_event(BrowserEvent::LoadUrl {
+                                tab_id: id,
+                                url: target,
+                            });
+                            return false;
+                        }
+                        *redirect_nav.borrow_mut() = None;
+                        *url_nav.borrow_mut() = url;
+                        let _ = proxy_nav.send_event(BrowserEvent::SyncToolbar);
+                        true
+                    }
+                }
+            })
+            .with_new_window_req_handler(move |url, _features| {
+                let _ = proxy_win.send_event(BrowserEvent::NewTab(Some(url)));
+                NewWindowResponse::Deny
+            })
+            .with_document_title_changed_handler(move |title| {
+                let _ = proxy_title.send_event(BrowserEvent::TitleChanged { tab_id: id, title });
+            })
+            .with_on_page_load_handler(move |event, url| {
+                if matches!(event, PageLoadEvent::Finished) {
+                    let _ = proxy_load.send_event(BrowserEvent::PageFinished { tab_id: id, url });
+                }
+            })
+            .with_download_started_handler(move |url, _path| {
+                if store_dl.borrow().data.settings.intercept_downloads
+                    && (url.starts_with("http://") || url.starts_with("https://"))
+                    && daemon_is_listening(daemon_port)
+                {
+                    forward_to_daemon(url, "download".to_string(), proxy_dl.clone());
+                    return false;
+                }
+                true
+            })
+            .with_download_completed_handler(move |url, path, ok| {
+                let name = path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&url)
+                    .to_string();
+                let _ = proxy_dl_done.send_event(BrowserEvent::DownloadCompleted { ok, name });
+            });
+
+        let (builder, initial_title) = match initial_input.as_deref() {
+            Some(page) if is_internal_page(page) => {
+                *url_state.borrow_mut() = page.to_string();
+                *expect_internal_data.borrow_mut() = true;
+                let (html, title) = internal_html(page);
+                (builder.with_html(html), title.to_string())
+            }
+            Some(raw) if !raw.trim().is_empty() => match ctrl.borrow_mut().handle_navigation(raw) {
+                BrowserAction::ShowInternal { page } => {
+                    *url_state.borrow_mut() = page.clone();
+                    *expect_internal_data.borrow_mut() = true;
+                    let (html, title) = internal_html(&page);
+                    (builder.with_html(html), title.to_string())
+                }
+                BrowserAction::SendToDownloader { url, protocol } => {
+                    *expect_internal_data.borrow_mut() = true;
+                    forward_to_daemon(url, format!("{protocol:?}"), proxy.clone());
+                    (builder.with_html(pages::NEWTAB_HTML), "New Tab".to_string())
+                }
+                BrowserAction::BlockedByShields { .. } => {
+                    *expect_internal_data.borrow_mut() = true;
+                    store.borrow_mut().add_blocked(1);
+                    let _ = proxy.send_event(BrowserEvent::Toast {
+                        text: "Blocked by Shields".to_string(),
+                        warn: true,
+                    });
+                    (builder.with_html(pages::NEWTAB_HTML), "New Tab".to_string())
+                }
+                BrowserAction::Navigate {
+                    url,
+                    upgraded_https,
+                    stripped_params,
+                    ..
+                } => {
+                    if upgraded_https {
+                        store.borrow_mut().add_upgraded(1);
+                    }
+                    if stripped_params > 0 {
+                        store.borrow_mut().add_stripped(stripped_params as u64);
+                    }
+                    *url_state.borrow_mut() = url.clone();
+                    *last_redirect.borrow_mut() = Some(url.clone());
+                    (builder.with_url(&url), url)
+                }
+            },
+            _ => {
+                *expect_internal_data.borrow_mut() = true;
+                (builder.with_html(pages::NEWTAB_HTML), "New Tab".to_string())
+            }
+        };
+
+        let webview = builder.build_as_child(window)?;
+        attach_network_adblock(
+            &webview,
+            Rc::clone(&url_state),
+            Rc::clone(ctrl),
+            Rc::clone(store),
+            daemon_port,
+            proxy.clone(),
+        );
+
+        let tab = Tab {
+            id,
+            webview,
+            url: url_state,
+            expect_internal_data,
+            title: initial_title,
+            last_redirect,
+            incognito,
+        };
+        if is_internal_page(&tab.url.borrow()) {
+            render_internal_page(&tab, &store.borrow(), &ctrl.borrow());
+        }
+        Ok(tab)
+    }
+
+    fn navigate_tab(
+        tab: &mut Tab,
+        raw: &str,
+        ctrl: &Rc<RefCell<BrowserController>>,
+        store: &Rc<RefCell<BrowserStore>>,
+        proxy: &EventLoopProxy<BrowserEvent>,
+    ) -> Option<(String, bool)> {
+        let action = ctrl.borrow_mut().handle_navigation(raw);
+        match action {
+            BrowserAction::ShowInternal { page } => {
+                *tab.url.borrow_mut() = page.clone();
+                *tab.expect_internal_data.borrow_mut() = true;
+                *tab.last_redirect.borrow_mut() = None;
+                let (html, title) = internal_html(&page);
+                tab.title = title.to_string();
+                let _ = tab.webview.load_html(html);
+                render_internal_page(tab, &store.borrow(), &ctrl.borrow());
+                None
+            }
+            BrowserAction::BlockedByShields { url, reason } => {
+                eprintln!("[Shields] Blocked {url}: {reason}");
+                store.borrow_mut().add_blocked(1);
+                Some(("Blocked by Shields".to_string(), true))
+            }
+            BrowserAction::SendToDownloader { url, protocol } => {
+                forward_to_daemon(url, format!("{protocol:?}"), proxy.clone());
+                None
+            }
+            BrowserAction::Navigate {
+                url,
+                upgraded_https,
+                stripped_params,
+                ..
+            } => {
+                if upgraded_https {
+                    store.borrow_mut().add_upgraded(1);
+                }
+                if stripped_params > 0 {
+                    store.borrow_mut().add_stripped(stripped_params as u64);
+                }
+                *tab.last_redirect.borrow_mut() = Some(url.clone());
+                *tab.expect_internal_data.borrow_mut() = false;
+                *tab.url.borrow_mut() = url.clone();
+                let _ = tab.webview.load_url(&url);
+                match (upgraded_https, stripped_params) {
+                    (true, n) if n > 0 => {
+                        Some((format!("HTTPS + stripped {n} tracker param(s)"), false))
+                    }
+                    (true, _) => Some(("Upgraded to HTTPS".to_string(), false)),
+                    (false, n) if n > 0 => Some((format!("Stripped {n} tracker param(s)"), false)),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    fn maybe_start_daemon(port: u16) {
+        if daemon_is_listening(port) {
+            return;
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            let daemon_exe = exe.with_file_name(if cfg!(windows) { "fluxdl.exe" } else { "fluxdl" });
+            if daemon_exe.is_file() {
+                let mut cmd = std::process::Command::new(daemon_exe);
+                cmd.args(["start", "--port", &port.to_string()])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                }
+                let _ = cmd.spawn();
+            }
+        }
+    }
+
+    pub fn run() -> Result<()> {
+        let daemon_port = AppConfig::load_or_create().map(|c| c.port).unwrap_or(7878);
+        maybe_start_daemon(daemon_port);
+        let profile_dir = AppConfig::data_dir()
+            .map(|d| d.join("webview-profile"))
+            .unwrap_or_else(|_| std::path::PathBuf::from("webview-profile"));
+        let mut web_context = WebContext::new(Some(profile_dir));
+
+        let store = Rc::new(RefCell::new(load_store()));
+        let ctrl = Rc::new(RefCell::new(load_controller(&store.borrow())));
+
+        let event_loop = EventLoopBuilder::<BrowserEvent>::with_user_event().build();
+        let proxy = event_loop.create_proxy();
+
+        let initial_size = LogicalSize::new(1280.0, 820.0);
+        let window_icon = tao::window::Icon::from_rgba(KESTREL_ICON_RGBA.to_vec(), 64, 64).ok();
+        let window = WindowBuilder::new()
+            .with_title("Kestrel")
+            .with_window_icon(window_icon)
+            .with_inner_size(initial_size)
+            .build(&event_loop)?;
+
+        let proxy_ipc = proxy.clone();
+        let toolbar = WebViewBuilder::new()
+            .with_bounds(rect(0.0, 0.0, initial_size.width, TOOLBAR_HEIGHT))
+            .with_html(TOOLBAR_HTML)
+            .with_ipc_handler(move |req| {
+                if let Ok(msg) = serde_json::from_str::<ToolbarMsg>(req.body()) {
+                    let ev = match msg {
+                        ToolbarMsg::Navigate { url } => {
+                            BrowserEvent::Navigate { tab_id: 0, raw: url }
+                        }
+                        ToolbarMsg::Back => BrowserEvent::Back,
+                        ToolbarMsg::Forward => BrowserEvent::Forward,
+                        ToolbarMsg::Reload => BrowserEvent::Reload,
+                        ToolbarMsg::Newtab => BrowserEvent::NewTab(None),
+                        ToolbarMsg::NewIncognitoTab => BrowserEvent::NewIncognitoTab(None),
+                        ToolbarMsg::ReopenTab => BrowserEvent::ReopenClosedTab,
+                        ToolbarMsg::SwitchTab { id } => BrowserEvent::SwitchTab(id),
+                        ToolbarMsg::CloseTab { id } => BrowserEvent::CloseTab(id),
+                        ToolbarMsg::CloseActiveTab => BrowserEvent::CloseActiveTab,
+                        ToolbarMsg::NextTab => BrowserEvent::NextTab,
+                        ToolbarMsg::Find => BrowserEvent::FindInPage,
+                        ToolbarMsg::Suggest { query } => BrowserEvent::Suggest(query),
+                        ToolbarMsg::Downloads => BrowserEvent::OpenDownloads,
+                        ToolbarMsg::DownloadVideo => BrowserEvent::DownloadVideo,
+                        ToolbarMsg::OpenPage { page } => BrowserEvent::OpenInternal(page),
+                        ToolbarMsg::ToggleShields => BrowserEvent::ToggleShields,
+                        ToolbarMsg::ToggleBookmark => BrowserEvent::ToggleBookmark,
+                        ToolbarMsg::ToggleReader => BrowserEvent::ToggleReaderMode,
+                    };
+                    let _ = proxy_ipc.send_event(ev);
+                }
+            })
+            .build_as_child(&window)?;
+
+        #[cfg(target_os = "windows")]
+        {
+            use wry::WebViewExtWindows;
+            let _ = toolbar.set_theme(wry::Theme::Dark);
+        }
+
+        let save_session = |tabs: &[Tab], store: &Rc<RefCell<BrowserStore>>| {
+            let urls: Vec<String> = tabs
+                .iter()
+                .filter(|t| !t.incognito)
+                .map(|t| t.url.borrow().clone())
+                .filter(|u| {
+                    u.starts_with("http://")
+                        || u.starts_with("https://")
+                        || (is_internal_page(u) && u != INTERNAL_NEWTAB)
+                })
+                .take(20)
+                .collect();
+            store.borrow_mut().set_open_tabs(urls);
+        };
+
+        let mut next_id: u64 = 1;
+        let mut tabs: Vec<Tab> = Vec::new();
+        let mut closed_tabs: Vec<String> = Vec::new();
+        let saved_urls: Vec<String> = store
+            .borrow()
+            .data
+            .open_tabs
+            .iter()
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .take(10)
+            .cloned()
+            .collect();
+
+        if saved_urls.is_empty() {
+            let first_tab = create_tab(
+                next_id,
+                &window,
+                &mut web_context,
+                &ctrl,
+                &store,
+                daemon_port,
+                &proxy,
+                None,
+                true,
+                false,
+            )?;
+            next_id += 1;
+            tabs.push(first_tab);
+        } else {
+            let last_idx = saved_urls.len() - 1;
+            for (idx, u) in saved_urls.into_iter().enumerate() {
+                if let Ok(t) = create_tab(
+                    next_id,
+                    &window,
+                    &mut web_context,
+                    &ctrl,
+                    &store,
+                    daemon_port,
+                    &proxy,
+                    Some(u),
+                    idx == last_idx,
+                    false,
+                ) {
+                    next_id += 1;
+                    tabs.push(t);
+                }
+            }
+            if tabs.is_empty() {
+                let first_tab = create_tab(
+                    next_id,
+                    &window,
+                    &mut web_context,
+                    &ctrl,
+                    &store,
+                    daemon_port,
+                    &proxy,
+                    None,
+                    true,
+                    false,
+                )?;
+                next_id += 1;
+                tabs.push(first_tab);
+            }
+        }
+        let mut active_id = tabs.last().map(|t| t.id).unwrap_or(1);
+        sync_toolbar(
+            &toolbar,
+            &window,
+            &tabs,
+            active_id,
+            &ctrl.borrow(),
+            &store.borrow(),
+            None,
+        );
+
+        // Auto-upgrade from baseline or refresh EasyList/EasyPrivacy every 3 days.
+        let filters_stale = AppConfig::cache_dir()
+            .map(|d| d.join("adblock.bin"))
+            .ok()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .map(|age| age > Duration::from_secs(3 * 24 * 3600))
+            .unwrap_or(true);
+        if ctrl.borrow().rule_count() < 1_000 || filters_stale {
+            let _ = proxy.send_event(BrowserEvent::UpdateFilters);
+        }
+
+        let activate_tab = |tabs: &mut [Tab], active_id: &mut u64, target_id: u64| {
+            if !tabs.iter().any(|t| t.id == target_id) {
+                return;
+            }
+            *active_id = target_id;
+            for t in tabs.iter() {
+                let _ = t.webview.set_visible(t.id == target_id);
+            }
+            if let Some(t) = tabs.iter().find(|t| t.id == target_id) {
+                let _ = t.webview.focus();
+            }
+        };
+
+        event_loop.run(move |event, _, control_flow| {
+            *control_flow = ControlFlow::Wait;
+            match event {
+                Event::UserEvent(ev) => {
+                    let mut toast: Option<(String, bool)> = None;
+                    match ev {
+                        BrowserEvent::Navigate { tab_id, raw } => {
+                            let target_id = if tab_id == 0 { active_id } else { tab_id };
+                            if let Some(tab) = tabs.iter_mut().find(|t| t.id == target_id) {
+                                toast = navigate_tab(tab, &raw, &ctrl, &store, &proxy);
+                            }
+                        }
+                        BrowserEvent::LoadUrl { tab_id, url } => {
+                            if let Some(tab) = tabs.iter_mut().find(|t| t.id == tab_id) {
+                                if is_internal_page(&url) {
+                                    *tab.url.borrow_mut() = url.clone();
+                                    *tab.expect_internal_data.borrow_mut() = true;
+                                    let (html, title) = internal_html(&url);
+                                    tab.title = title.to_string();
+                                    let _ = tab.webview.load_html(html);
+                                    render_internal_page(tab, &store.borrow(), &ctrl.borrow());
+                                } else {
+                                    *tab.expect_internal_data.borrow_mut() = false;
+                                    let _ = tab.webview.load_url(&url);
+                                }
+                            }
+                        }
+                        BrowserEvent::NewTab(initial) => {
+                            if let Ok(tab) = create_tab(
+                                next_id,
+                                &window,
+                                &mut web_context,
+                                &ctrl,
+                                &store,
+                                daemon_port,
+                                &proxy,
+                                initial,
+                                true,
+                                false,
+                            ) {
+                                let new_id = next_id;
+                                next_id += 1;
+                                for t in &tabs {
+                                    let _ = t.webview.set_visible(false);
+                                }
+                                tabs.push(tab);
+                                active_id = new_id;
+                                save_session(&tabs, &store);
+                            }
+                        }
+                        BrowserEvent::NewIncognitoTab(initial) => {
+                            if let Ok(tab) = create_tab(
+                                next_id,
+                                &window,
+                                &mut web_context,
+                                &ctrl,
+                                &store,
+                                daemon_port,
+                                &proxy,
+                                initial,
+                                true,
+                                true,
+                            ) {
+                                let new_id = next_id;
+                                next_id += 1;
+                                for t in &tabs {
+                                    let _ = t.webview.set_visible(false);
+                                }
+                                tabs.push(tab);
+                                active_id = new_id;
+                                toast = Some(("Private tab opened (no history saved)".to_string(), false));
+                            }
+                        }
+                        BrowserEvent::ReopenClosedTab => {
+                            if let Some(last_url) = closed_tabs.pop() {
+                                if let Ok(tab) = create_tab(
+                                    next_id,
+                                    &window,
+                                    &mut web_context,
+                                    &ctrl,
+                                    &store,
+                                    daemon_port,
+                                    &proxy,
+                                    Some(last_url),
+                                    true,
+                                    false,
+                                ) {
+                                    let new_id = next_id;
+                                    next_id += 1;
+                                    for t in &tabs {
+                                        let _ = t.webview.set_visible(false);
+                                    }
+                                    tabs.push(tab);
+                                    active_id = new_id;
+                                    save_session(&tabs, &store);
+                                }
+                            } else {
+                                toast = Some(("No closed tabs to reopen".to_string(), false));
+                            }
+                        }
+                        BrowserEvent::SwitchTab(id) => {
+                            activate_tab(&mut tabs, &mut active_id, id);
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                render_internal_page(tab, &store.borrow(), &ctrl.borrow());
+                            }
+                        }
+                        BrowserEvent::NextTab => {
+                            if tabs.len() > 1 {
+                                if let Some(pos) = tabs.iter().position(|t| t.id == active_id) {
+                                    let next_pos = (pos + 1) % tabs.len();
+                                    let next_tid = tabs[next_pos].id;
+                                    activate_tab(&mut tabs, &mut active_id, next_tid);
+                                }
+                            }
+                        }
+                        BrowserEvent::CloseTab(id) => {
+                            if let Some(pos) = tabs.iter().position(|t| t.id == id) {
+                                let removed = tabs.remove(pos);
+                                if !removed.incognito {
+                                    let u = removed.url.borrow().clone();
+                                    if u.starts_with("http://") || u.starts_with("https://") {
+                                        closed_tabs.push(u);
+                                        if closed_tabs.len() > 25 {
+                                            closed_tabs.remove(0);
+                                        }
+                                    }
+                                }
+                                if tabs.is_empty() {
+                                    if let Ok(tab) = create_tab(
+                                        next_id,
+                                        &window,
+                                        &mut web_context,
+                                        &ctrl,
+                                        &store,
+                                        daemon_port,
+                                        &proxy,
+                                        None,
+                                        true,
+                                        false,
+                                    ) {
+                                        active_id = next_id;
+                                        next_id += 1;
+                                        tabs.push(tab);
+                                    }
+                                } else if active_id == id {
+                                    let fallback_idx = pos.min(tabs.len() - 1);
+                                    let next_tid = tabs[fallback_idx].id;
+                                    activate_tab(&mut tabs, &mut active_id, next_tid);
+                                }
+                                save_session(&tabs, &store);
+                            }
+                        }
+                        BrowserEvent::CloseActiveTab => {
+                            let _ = proxy.send_event(BrowserEvent::CloseTab(active_id));
+                            return;
+                        }
+                        BrowserEvent::Back => {
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                let _ = tab.webview.evaluate_script("history.back();");
+                            }
+                        }
+                        BrowserEvent::Forward => {
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                let _ = tab.webview.evaluate_script("history.forward();");
+                            }
+                        }
+                        BrowserEvent::Reload => {
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                let url = tab.url.borrow().clone();
+                                if is_internal_page(&url) {
+                                    render_internal_page(tab, &store.borrow(), &ctrl.borrow());
+                                } else {
+                                    let _ = tab.webview.evaluate_script("location.reload();");
+                                }
+                            }
+                        }
+                        BrowserEvent::FocusOmnibox => {
+                            let _ = toolbar.evaluate_script(
+                                "window.fluxdlToolbar && window.fluxdlToolbar.focusOmnibox();",
+                            );
+                        }
+                        BrowserEvent::FindInPage => {
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                let _ = tab.webview.evaluate_script(FIND_IN_PAGE_JS);
+                            }
+                        }
+                        BrowserEvent::Suggest(query) => {
+                            let items: Vec<serde_json::Value> = store
+                                .borrow()
+                                .suggest(&query, 8)
+                                .into_iter()
+                                .map(|h| serde_json::json!({ "url": h.url, "title": h.title }))
+                                .collect();
+                            if let Ok(json) = serde_json::to_string(&items) {
+                                let js = format!(
+                                    "window.fluxdlToolbar && window.fluxdlToolbar.setSuggestions({json});"
+                                );
+                                let _ = toolbar.evaluate_script(&js);
+                            }
+                            return;
+                        }
+                        BrowserEvent::OpenDownloads => {
+                            let port = AppConfig::load_or_create()
+                                .map(|c| c.port)
+                                .unwrap_or(daemon_port);
+                            let url = format!("http://127.0.0.1:{port}");
+                            if let Some(existing) =
+                                tabs.iter().find(|t| is_daemon_url(&t.url.borrow(), port))
+                            {
+                                let eid = existing.id;
+                                activate_tab(&mut tabs, &mut active_id, eid);
+                            } else if let Ok(tab) = create_tab(
+                                next_id,
+                                &window,
+                                &mut web_context,
+                                &ctrl,
+                                &store,
+                                daemon_port,
+                                &proxy,
+                                Some(url),
+                                true,
+                                false,
+                            ) {
+                                let new_id = next_id;
+                                next_id += 1;
+                                for t in &tabs {
+                                    let _ = t.webview.set_visible(false);
+                                }
+                                tabs.push(tab);
+                                active_id = new_id;
+                            }
+                            if !daemon_is_listening(port) {
+                                toast = Some((
+                                    format!("FluxDL daemon offline (run: fluxdl start)"),
+                                    true,
+                                ));
+                            }
+                        }
+                        BrowserEvent::DownloadVideo => {
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                let url = tab.url.borrow().clone();
+                                if url.starts_with("http://") || url.starts_with("https://") {
+                                    forward_to_daemon_with_mode(
+                                        url,
+                                        AddMode::Video,
+                                        "fast video (8x)".to_string(),
+                                        proxy.clone(),
+                                    );
+                                    toast = Some((
+                                        "Sending video to FluxDL fast downloader...".to_string(),
+                                        false,
+                                    ));
+                                } else {
+                                    toast = Some((
+                                        "Open a video page first".to_string(),
+                                        true,
+                                    ));
+                                }
+                            }
+                        }
+                        BrowserEvent::OpenInternal(page) => {
+                            if let Some(tab) = tabs.iter_mut().find(|t| t.id == active_id) {
+                                *tab.url.borrow_mut() = page.clone();
+                                *tab.expect_internal_data.borrow_mut() = true;
+                                let (html, title) = internal_html(&page);
+                                tab.title = title.to_string();
+                                let _ = tab.webview.load_html(html);
+                                render_internal_page(tab, &store.borrow(), &ctrl.borrow());
+                            }
+                        }
+                        BrowserEvent::ToggleShields => {
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                let url = tab.url.borrow().clone();
+                                let currently_up = ctrl.borrow().stats_for_url(&url).shields_up;
+                                let next = !currently_up;
+                                if let Some(stats) =
+                                    ctrl.borrow_mut().toggle_shields_for_url(&url, next)
+                                {
+                                    if let Ok(parsed) = url::Url::parse(&url) {
+                                        if let Some(host) = parsed.host_str() {
+                                            store
+                                                .borrow_mut()
+                                                .set_shield_host_enabled(host, stats.shields_up);
+                                        }
+                                    }
+                                    toast = Some((
+                                        if stats.shields_up {
+                                            "Shields ON for this site".to_string()
+                                        } else {
+                                            "Shields OFF for this site".to_string()
+                                        },
+                                        !stats.shields_up,
+                                    ));
+                                    if url.starts_with("http://") || url.starts_with("https://") {
+                                        let _ = tab.webview.evaluate_script("location.reload();");
+                                    }
+                                } else {
+                                    toast =
+                                        Some(("Open a website to toggle Shields".to_string(), false));
+                                }
+                            }
+                        }
+                        BrowserEvent::ToggleBookmark => {
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                let url = tab.url.borrow().clone();
+                                if !is_internal_page(&url) {
+                                    let added = store.borrow_mut().toggle_bookmark(&url, &tab.title);
+                                    toast = Some((
+                                        if added {
+                                            "Bookmark saved".to_string()
+                                        } else {
+                                            "Bookmark removed".to_string()
+                                        },
+                                        false,
+                                    ));
+                                }
+                            }
+                        }
+                        BrowserEvent::AddBookmark { url, title } => {
+                            let resolved =
+                                BrowserController::resolve_omnibox_input_with(
+                                    &url,
+                                    store.borrow().data.settings.search_engine,
+                                );
+                            store.borrow_mut().add_bookmark(resolved, title);
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                            toast = Some(("Bookmark added".to_string(), false));
+                        }
+                        BrowserEvent::RemoveBookmark(id) => {
+                            store.borrow_mut().remove_bookmark(&id);
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                        }
+                        BrowserEvent::RemoveHistory(url) => {
+                            store.borrow_mut().remove_history(&url);
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                        }
+                        BrowserEvent::ClearHistory => {
+                            store.borrow_mut().clear_history();
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                            toast = Some(("History cleared".to_string(), false));
+                        }
+                        BrowserEvent::ResetAllowlist => {
+                            store.borrow_mut().reset_shield_allowlist();
+                            let fresh = load_controller(&store.borrow());
+                            *ctrl.borrow_mut() = fresh;
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                            toast = Some(("Shields allowlist reset".to_string(), false));
+                        }
+                        BrowserEvent::ToggleReaderMode => {
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                let url = tab.url.borrow().clone();
+                                if url.starts_with("http://") || url.starts_with("https://") {
+                                    let _ = tab.webview.evaluate_script(READER_MODE_JS);
+                                } else {
+                                    toast = Some(("Open an article to use Reader Mode".to_string(), false));
+                                }
+                            }
+                        }
+                        BrowserEvent::UpdateFilters => {
+                            let proxy_upd = proxy.clone();
+                            std::thread::spawn(move || match fetch_and_save_filter_lists() {
+                                Ok(count) => {
+                                    let _ = proxy_upd.send_event(BrowserEvent::FiltersUpdated {
+                                        rule_count: count,
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = proxy_upd.send_event(BrowserEvent::Toast {
+                                        text: format!("Filter update failed: {e}"),
+                                        warn: true,
+                                    });
+                                }
+                            });
+                            toast = Some(("Updating EasyList + EasyPrivacy...".to_string(), false));
+                        }
+                        BrowserEvent::FiltersUpdated { rule_count } => {
+                            let cache = AppConfig::cache_dir()
+                                .map(|d| d.join("adblock.bin"))
+                                .unwrap_or_else(|_| std::path::PathBuf::from("adblock.bin"));
+                            let engine = ShieldsEngine::load_or_baseline(&cache);
+                            {
+                                let mut c = ctrl.borrow_mut();
+                                c.replace_engine(engine);
+                                c.set_disabled_hosts(store.borrow().data.disabled_shield_hosts.iter());
+                            }
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                            toast = Some((format!("Loaded {rule_count} adblock rules!"), false));
+                        }
+                        BrowserEvent::UpdateSettings {
+                            search_engine,
+                            block_ads_globally,
+                            intercept_downloads,
+                            google_client_id,
+                        } => {
+                            {
+                                let mut s = store.borrow_mut();
+                                s.data.settings.search_engine = search_engine;
+                                s.data.settings.block_ads_globally = block_ads_globally;
+                                s.data.settings.intercept_downloads = intercept_downloads;
+                                if let Some(cid) = google_client_id {
+                                    let trimmed = cid.trim().to_string();
+                                    s.data.settings.google_client_id = if trimmed.is_empty() {
+                                        None
+                                    } else {
+                                        Some(trimmed)
+                                    };
+                                }
+                                let _ = s.save();
+                            }
+                            ctrl.borrow_mut().set_search_engine(search_engine);
+                            ctrl.borrow_mut().set_global_enabled(block_ads_globally);
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                            toast = Some(("Settings saved".to_string(), false));
+                        }
+                        BrowserEvent::GoogleSignIn { client_id } => {
+                            let trimmed = client_id.trim().to_string();
+                            {
+                                let mut s = store.borrow_mut();
+                                s.data.settings.google_client_id = if trimmed.is_empty() {
+                                    None
+                                } else {
+                                    Some(trimmed.clone())
+                                };
+                                let _ = s.save();
+                            }
+                            let proxy_auth = proxy.clone();
+                            std::thread::spawn(move || match crate::auth::sign_in_with_google(&trimmed) {
+                                Ok(profile) => {
+                                    let _ = proxy_auth
+                                        .send_event(BrowserEvent::GoogleSignInDone(profile));
+                                }
+                                Err(e) => {
+                                    let _ = proxy_auth.send_event(BrowserEvent::Toast {
+                                        text: format!("Google sign-in: {e}"),
+                                        warn: true,
+                                    });
+                                }
+                            });
+                            toast = Some((
+                                "Finish Google sign-in in your default browser...".to_string(),
+                                false,
+                            ));
+                        }
+                        BrowserEvent::GoogleSignInDone(profile) => {
+                            let name = profile.name.clone();
+                            store.borrow_mut().set_profile(profile);
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                            toast = Some((format!("Signed in as {name}"), false));
+                        }
+                        BrowserEvent::LocalSignIn { name, email } => {
+                            let profile = UserProfile {
+                                name: name.trim().to_string(),
+                                email: email.trim().to_string(),
+                                picture: None,
+                                provider: "local".to_string(),
+                                signed_in_at: Utc::now(),
+                            };
+                            let display = profile.name.clone();
+                            store.borrow_mut().set_profile(profile);
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                            toast = Some((format!("Signed in as {display}"), false));
+                        }
+                        BrowserEvent::SignOut => {
+                            store.borrow_mut().clear_profile();
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                            toast = Some(("Signed out".to_string(), false));
+                        }
+                        BrowserEvent::TitleChanged { tab_id, title } => {
+                            if let Some(tab) = tabs.iter_mut().find(|t| t.id == tab_id) {
+                                if !title.trim().is_empty() {
+                                    tab.title = title;
+                                }
+                            }
+                        }
+                        BrowserEvent::PageFinished { tab_id, url } => {
+                            if let Some(tab) = tabs.iter().find(|t| t.id == tab_id) {
+                                let tab_url = tab.url.borrow().clone();
+                                if is_internal_page(&tab_url) {
+                                    render_internal_page(tab, &store.borrow(), &ctrl.borrow());
+                                } else if url.starts_with("http://") || url.starts_with("https://")
+                                {
+                                    let _ = tab.webview.evaluate_script(SHORTCUT_GUARD_JS);
+                                    let script = ctrl.borrow().injection_script_for(&url);
+                                    if !script.is_empty() {
+                                        let _ = tab.webview.evaluate_script(&script);
+                                    }
+                                    if !tab.incognito {
+                                        store.borrow_mut().record_visit(&url, &tab.title);
+                                        save_session(&tabs, &store);
+                                    }
+                                }
+                            }
+                        }
+                        BrowserEvent::DownloadCompleted { ok, name } => {
+                            toast = Some((
+                                if ok {
+                                    format!("Downloaded {name}")
+                                } else {
+                                    format!("Download failed: {name}")
+                                },
+                                !ok,
+                            ));
+                        }
+                        BrowserEvent::Toast { text, warn } => {
+                            toast = Some((text, warn));
+                        }
+                        BrowserEvent::SyncToolbar => {}
+                    }
+
+                    sync_toolbar(
+                        &toolbar,
+                        &window,
+                        &tabs,
+                        active_id,
+                        &ctrl.borrow(),
+                        &store.borrow(),
+                        toast.as_ref().map(|(m, w)| (m.as_str(), *w)),
+                    );
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::Resized(size),
+                    ..
+                } => {
+                    let scale = window.scale_factor();
+                    let logical = size.to_logical::<f64>(scale);
+                    let _ = toolbar.set_bounds(rect(0.0, 0.0, logical.width, TOOLBAR_HEIGHT));
+                    let content_rect = rect(
+                        0.0,
+                        TOOLBAR_HEIGHT,
+                        logical.width,
+                        (logical.height - TOOLBAR_HEIGHT).max(1.0),
+                    );
+                    for t in &tabs {
+                        let _ = t.webview.set_bounds(content_rect);
+                    }
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    ..
+                } => {
+                    save_session(&tabs, &store);
+                    let _ = store.borrow().save();
+                    *control_flow = ControlFlow::Exit;
+                }
+                _ => {}
+            }
+        });
+    }
+}
+
+#[cfg(feature = "gui")]
+fn run_browser() -> Result<()> {
+    gui::run()
+}
+
+#[cfg(not(feature = "gui"))]
+fn run_browser() -> Result<()> {
+    println!(
+        "FluxDL Privacy Browser built in headless mode.\n\
+         - Test Shields routing: fluxdl-browser --check \"http://example.com/?utm_source=demo\"\n\
+         - Test subresource rule: fluxdl-browser --check-subresource \"https://example.com\" \"https://doubleclick.net/ad.js\"\n\
+         - Build desktop window: cargo build --release -p fluxdl-browser --features gui\n\
+           (Uses WebView2 on Windows, WebKit on macOS, WebKitGTK on Linux)"
+    );
+    Ok(())
+}

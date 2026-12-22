@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="head">
+    <span class="title">FluxDL Bridge</span>
+    <span class="pill" id="statusPill">Checking...</span>
+  </div>
+  <form id="addForm">
+    <input id="urlInput" placeholder="Paste magnet, HTTP, FTP, or video URL" required />
+    <button type="submit">Add</button>
+  </form>
+  <div class="msg" id="msg"></div>
+  <button class="ghost" id="openUiBtn" type="button">Open FluxDL Web UI</button>
+  <script src="popup.js"></script>
+</body>
+</html>

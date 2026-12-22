@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "FluxDL — Download Bridge",
+  "version": "0.1.0",
+  "description": "Send magnet, torrent, HTTP, FTP, and video links straight to your lightweight FluxDL Rust app.",
+  "permissions": [
+    "downloads",
+    "contextMenus",
+    "storage",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "FluxDL"
+  },
+  "options_page": "options.html"
+}
