@@ -6,6 +6,8 @@ mod auth;
 mod pages;
 mod shields_bridge;
 mod storage;
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+mod updater;
 
 use anyhow::Result;
 use fluxdl_core::AppConfig;
@@ -96,6 +98,12 @@ fn fetch_and_save_filter_lists() -> Result<usize> {
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--apply-update") {
+        if let Err(e) = updater::apply_update_cli(&args[2..]) {
+            eprintln!("[Updater] {e:#}");
+        }
+        return Ok(());
+    }
     match args.get(1).map(String::as_str) {
         Some("--check") => {
             let target = args
@@ -216,6 +224,7 @@ mod gui {
         wg_msg: Mutex<Option<(bool, String)>>,
         downloads: Mutex<(bool, Vec<serde_json::Value>)>,
         extensions: Mutex<Vec<serde_json::Value>>,
+        update: Mutex<Option<updater::UpdateInfo>>,
     }
 
     static AEGIS: OnceLock<AegisRuntime> = OnceLock::new();
@@ -267,6 +276,7 @@ mod gui {
             wg_msg: Mutex::new(None),
             downloads: Mutex::new((false, Vec::new())),
             extensions: Mutex::new(Vec::new()),
+            update: Mutex::new(None),
         });
         Some(port)
     }
@@ -492,6 +502,10 @@ mod gui {
         ResetSettings,
         OpenDefaultBrowserSettings,
         CheckUpdates,
+        UpdateCheck {
+            available: Option<updater::UpdateInfo>,
+        },
+        ApplyUpdate,
         UpdateSettings {
             search_engine: SearchEngine,
             theme: BrowserTheme,
@@ -640,6 +654,7 @@ mod gui {
         ResetSettings,
         OpenDefaultBrowserSettings,
         CheckUpdates,
+        ApplyUpdate,
         UpdateFilters,
         SaveNewTabBg {
             preset: String,
@@ -807,6 +822,12 @@ mod gui {
         {
             let _ = tab;
             false
+        }
+    }
+
+    fn cleanup_ember_profile(tabs: &[Tab], dir: &std::path::Path) {
+        if !tabs.iter().any(|t| t.incognito) {
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
@@ -1232,6 +1253,8 @@ mod gui {
             "wgMessage": wg_message,
             "downloadsOnline": dl_online,
             "downloads": dl_tasks,
+            "version": env!("CARGO_PKG_VERSION"),
+            "updateAvailable": AEGIS.get().and_then(|a| a.update.lock().ok().and_then(|u| u.as_ref().map(|i| i.tag.clone()))),
         });
         if let Ok(json) = serde_json::to_string(&payload) {
             let js = format!("window.fluxdlPage && window.fluxdlPage.render({json});");
@@ -1641,6 +1664,7 @@ mod gui {
         id: u64,
         window: &Window,
         web_context: &mut WebContext,
+        ember_context: &mut WebContext,
         ctrl: &Rc<RefCell<BrowserController>>,
         store: &Rc<RefCell<BrowserStore>>,
         daemon_port: u16,
@@ -1684,8 +1708,12 @@ mod gui {
         let proxy_dl_done = proxy.clone();
         let store_dl = Rc::clone(store);
 
+        // Ember tabs use a dedicated per-process ephemeral WebContext / user data
+        // folder. WebView2's InPrivate controller API fails with 0x8007139F on
+        // some WebView2 runtimes, so privacy is enforced via isolated storage,
+        // cookies wiped on close, and no history/session logging.
         let base_builder = if incognito {
-            WebViewBuilder::new().with_incognito(true)
+            WebViewBuilder::new_with_web_context(ember_context)
         } else {
             WebViewBuilder::new_with_web_context(web_context)
         };
@@ -1721,9 +1749,8 @@ mod gui {
                 }
             }
             let builder = base_builder.with_additional_browser_args(&args);
-            // WebView2 InPrivate controllers cannot load/manage browser extensions.
-            // Enabling extension loading on an Ember tab makes wry's init_webview fail,
-            // so keep extensions off for private tabs.
+            // WebView2 InPrivate mode cannot load/manage extensions; disable them
+            // on the Ember environment (which has its own user data folder).
             if incognito {
                 builder.with_browser_extensions_enabled(false)
             } else {
@@ -1805,6 +1832,7 @@ mod gui {
                     PageMsg::ResetSettings => BrowserEvent::ResetSettings,
                     PageMsg::OpenDefaultBrowserSettings => BrowserEvent::OpenDefaultBrowserSettings,
                     PageMsg::CheckUpdates => BrowserEvent::CheckUpdates,
+                    PageMsg::ApplyUpdate => BrowserEvent::ApplyUpdate,
                     PageMsg::UpdateFilters => BrowserEvent::UpdateFilters,
                     PageMsg::SaveNewTabBg {
                         preset,
@@ -2206,6 +2234,9 @@ mod gui {
             .map(|d| d.join("webview-profile"))
             .unwrap_or_else(|| std::path::PathBuf::from("webview-profile"));
         let mut web_context = WebContext::new(Some(profile_dir));
+        let ember_dir = std::env::temp_dir().join(format!("kestrel-ember-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&ember_dir);
+        let mut ember_context = WebContext::new(Some(ember_dir.clone()));
 
         let store = Rc::new(RefCell::new(load_store()));
         let was_unclean_exit = !store.borrow().data.clean_exit;
@@ -2390,7 +2421,7 @@ mod gui {
             if let Ok(t) = create_tab(
                 next_id,
                 &window,
-                &mut web_context,
+                &mut web_context, &mut ember_context,
                 &ctrl,
                 &store,
                 daemon_port,
@@ -2422,7 +2453,7 @@ mod gui {
             let first_tab = create_tab(
                 next_id,
                 &window,
-                &mut web_context,
+                &mut web_context, &mut ember_context,
                 &ctrl,
                 &store,
                 daemon_port,
@@ -2440,7 +2471,7 @@ mod gui {
                 if let Ok(t) = create_tab(
                     next_id,
                     &window,
-                    &mut web_context,
+                    &mut web_context, &mut ember_context,
                     &ctrl,
                     &store,
                     daemon_port,
@@ -2458,7 +2489,7 @@ mod gui {
                 let first_tab = create_tab(
                     next_id,
                     &window,
-                    &mut web_context,
+                    &mut web_context, &mut ember_context,
                     &ctrl,
                     &store,
                     daemon_port,
@@ -2478,7 +2509,7 @@ mod gui {
             if let Ok(tab) = create_tab(
                 next_id,
                 &window,
-                &mut web_context,
+                &mut web_context, &mut ember_context,
                 &ctrl,
                 &store,
                 daemon_port,
@@ -2627,7 +2658,7 @@ mod gui {
                             if let Ok(tab) = create_tab(
                                 next_id,
                                 &window,
-                                &mut web_context,
+                                &mut web_context, &mut ember_context,
                                 &ctrl,
                                 &store,
                                 daemon_port,
@@ -2655,7 +2686,7 @@ mod gui {
                             match create_tab(
                                 next_id,
                                 &window,
-                                &mut web_context,
+                                &mut web_context, &mut ember_context,
                                 &ctrl,
                                 &store,
                                 daemon_port,
@@ -2698,7 +2729,7 @@ mod gui {
                                 if let Ok(tab) = create_tab(
                                     next_id,
                                     &window,
-                                    &mut web_context,
+                                    &mut web_context, &mut ember_context,
                                     &ctrl,
                                     &store,
                                     daemon_port,
@@ -2761,7 +2792,7 @@ mod gui {
                                 if let Ok(mut tab) = create_tab(
                                     next_id,
                                     &window,
-                                    &mut web_context,
+                                    &mut web_context, &mut ember_context,
                                     &ctrl,
                                     &store,
                                     daemon_port,
@@ -2906,7 +2937,7 @@ mod gui {
                             groups.retain(|g| g.id != group_id);
                             if tabs.is_empty() {
                                 if let Ok(tab) = create_tab(
-                                    next_id, &window, &mut web_context, &ctrl, &store,
+                                    next_id, &window, &mut web_context, &mut ember_context, &ctrl, &store,
                                     daemon_port, &proxy, None, true, false, false,
                                 ) {
                                     active_id = next_id;
@@ -3013,10 +3044,11 @@ mod gui {
                             }
                             store.borrow_mut().clear_history();
                             tabs.retain(|t| t.pinned);
+                            let _ = std::fs::remove_dir_all(&ember_dir);
                             groups.clear();
                             split_tab_id = None;
                             if let Ok(tab) = create_tab(
-                                next_id, &window, &mut web_context, &ctrl, &store,
+                                next_id, &window, &mut web_context, &mut ember_context, &ctrl, &store,
                                 daemon_port, &proxy, None, true, false, false,
                             ) {
                                 active_id = next_id;
@@ -3074,11 +3106,12 @@ mod gui {
                                 for eid in &expired {
                                     tabs.retain(|t| t.id != *eid);
                                 }
+                                cleanup_ember_profile(&tabs, &ember_dir);
                                 if tabs.is_empty() {
                                     if let Ok(tab) = create_tab(
                                         next_id,
                                         &window,
-                                        &mut web_context,
+                                        &mut web_context, &mut ember_context,
                                         &ctrl,
                                         &store,
                                         daemon_port,
@@ -3110,6 +3143,10 @@ mod gui {
                                     toast = Some(("Unpin tab first (Alt+P or right-click)".to_string(), false));
                                 } else {
                                     let removed = tabs.remove(pos);
+                                    if removed.incognito {
+                                        delete_all_cookies(&removed);
+                                        cleanup_ember_profile(&tabs, &ember_dir);
+                                    }
                                     if !removed.incognito {
                                         let u = removed.url.borrow().clone();
                                         if u.starts_with("http://") || u.starts_with("https://") {
@@ -3123,7 +3160,7 @@ mod gui {
                                         if let Ok(tab) = create_tab(
                                             next_id,
                                             &window,
-                                            &mut web_context,
+                                            &mut web_context, &mut ember_context,
                                             &ctrl,
                                             &store,
                                             daemon_port,
@@ -3209,7 +3246,7 @@ mod gui {
                             } else if let Ok(tab) = create_tab(
                                 next_id,
                                 &window,
-                                &mut web_context,
+                                &mut web_context, &mut ember_context,
                                 &ctrl,
                                 &store,
                                 daemon_port,
@@ -3554,40 +3591,85 @@ mod gui {
                             let repo = store.borrow().data.settings.update_repo.clone().unwrap_or_default();
                             if repo.trim().is_empty() || !repo.contains('/') {
                                 toast = Some(("Set GitHub owner/repo in Settings → About first".to_string(), true));
+                            } else if !cfg!(windows) {
+                                toast = Some(("In-app self-update is Windows-only; re-run the installer to update".to_string(), false));
                             } else {
                                 let proxy_u = proxy.clone();
                                 std::thread::spawn(move || {
-                                    let url = format!("https://api.github.com/repos/{}/releases/latest", repo.trim());
-                                    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return; };
-                                    let res = rt.block_on(async {
-                                        let client = reqwest::Client::builder()
-                                            .user_agent(concat!("Kestrel-Browser/", env!("CARGO_PKG_VERSION")))
-                                            .timeout(Duration::from_secs(6))
-                                            .build()?;
-                                        client.get(&url).send().await?.json::<serde_json::Value>().await
-                                    });
-                                    match res {
-                                        Ok(v) => {
-                                            let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("none");
-                                            let current = concat!("v", env!("CARGO_PKG_VERSION"));
-                                            let text = if tag.trim_start_matches('v') != env!("CARGO_PKG_VERSION") {
-                                                format!("Update available: {tag} (current: {current}) — re-run the installer to update")
-                                            } else {
-                                                format!("Up to date ({current})")
-                                            };
+                                    let ev = match updater::check(&repo) {
+                                        Ok(available) => BrowserEvent::UpdateCheck { available },
+                                        Err(e) => BrowserEvent::Toast {
+                                            text: format!("Update check failed: {e}"),
+                                            warn: true,
+                                        },
+                                    };
+                                    let _ = proxy_u.send_event(ev);
+                                });
+                            }
+                        }
+                        BrowserEvent::UpdateCheck { available } => {
+                            if let Some(a) = AEGIS.get()
+                                && let Ok(mut guard) = a.update.lock()
+                            {
+                                *guard = available.clone();
+                            }
+                            toast = Some(match &available {
+                                Some(info) => (format!("Update {} available — use Update now in About", info.tag), false),
+                                None => (format!("Up to date (v{})", env!("CARGO_PKG_VERSION")), false),
+                            });
+                            if let Some(t) = tabs.iter().find(|t| t.id == active_id) {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), selected_bm_folder.as_deref());
+                            }
+                        }
+                        BrowserEvent::ApplyUpdate => {
+                            let info = AEGIS.get().and_then(|a| a.update.lock().ok().and_then(|u| u.clone()));
+                            if let Some(info) = info {
+                                toast = Some((format!("Downloading {}…", info.tag), false));
+                                let proxy_u = proxy.clone();
+                                std::thread::spawn(move || {
+                                    let send_err = |e: anyhow::Error| {
+                                        let _ = proxy_u.send_event(BrowserEvent::Toast {
+                                            text: format!("Update failed: {e}"),
+                                            warn: true,
+                                        });
+                                    };
+                                    let stage = match updater::download_and_stage(&info) {
+                                        Ok(s) => s,
+                                        Err(e) => { send_err(e); return; }
+                                    };
+                                    let exe = match std::env::current_exe() {
+                                        Ok(e) => e,
+                                        Err(e) => { send_err(e.into()); return; }
+                                    };
+                                    let install = exe.parent().unwrap_or(&exe).to_path_buf();
+                                    let mut cmd = std::process::Command::new(&exe);
+                                    cmd.args([
+                                        "--apply-update",
+                                        &stage.to_string_lossy(),
+                                        &install.to_string_lossy(),
+                                    ])
+                                    .stdin(std::process::Stdio::null())
+                                    .stdout(std::process::Stdio::null())
+                                    .stderr(std::process::Stdio::null());
+                                    #[cfg(windows)]
+                                    {
+                                        use std::os::windows::process::CommandExt;
+                                        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                                    }
+                                    match cmd.spawn() {
+                                        Ok(_) => {
                                             let _ = proxy_u.send_event(BrowserEvent::Toast {
-                                                text,
+                                                text: "Installing update and restarting…".to_string(),
                                                 warn: false,
                                             });
+                                            std::thread::sleep(Duration::from_millis(250));
+                                            std::process::exit(0);
                                         }
-                                        Err(_) => {
-                                            let _ = proxy_u.send_event(BrowserEvent::Toast {
-                                                text: "Could not reach GitHub Releases API".to_string(),
-                                                warn: true,
-                                            });
-                                        }
+                                        Err(e) => send_err(e.into()),
                                     }
                                 });
+                            } else {
+                                toast = Some(("No update available — check for updates first".to_string(), true));
                             }
                         }
                         BrowserEvent::ResetSettings => {
@@ -4122,6 +4204,7 @@ mod gui {
                         s.data.clean_exit = true;
                         let _ = s.save();
                     }
+                    let _ = std::fs::remove_dir_all(&ember_dir);
                     if let Some(aegis) = AEGIS.get() {
                         aegis.handle.shutdown();
                     }

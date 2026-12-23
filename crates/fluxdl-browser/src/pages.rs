@@ -2507,8 +2507,12 @@ pub const ABOUT_HTML: &str = r##"<!doctype html>
 <body>
   <div class="wrap">
     <div>
-      <h1>Kestrel &times; Aegis v0.6.0</h1>
+      <h1>Kestrel &times; Aegis <span id="verLabel">v0.6.1</span></h1>
       <p class="sub">Lightweight Rust privacy browser with Brave-grade adblock, fail-closed Tor/WireGuard routing, tab groups, bookmark folders, and FluxDL turbo downloads.</p>
+    </div>
+    <div class="card" id="updateCard" style="display:none;border-color:rgba(251,84,43,0.5);">
+      <div class="item">A new version <strong id="updateTag"></strong> is available. Click Update now to download, verify, and restart automatically.</div>
+      <button id="applyUpdBtn">Update now</button>
     </div>
     <div class="card">
       <div class="item"><strong>Core Stack:</strong> Rust (Edition 2024), <code>tao</code>, <code>wry</code> (WebView2), <code>tokio</code>, <code>reqwest</code>, <code>axum</code></div>
@@ -2516,13 +2520,28 @@ pub const ABOUT_HTML: &str = r##"<!doctype html>
       <div class="item"><strong>Download Engine:</strong> FluxDL (up to 32x segmented HTTP, FTP, <code>yt-dlp</code> + <code>aria2c</code> + <code>ffmpeg</code>, optional <code>librqbit</code> BitTorrent)</div>
       <div class="item"><strong>Portable Mode:</strong> Place an empty <code>portable.flag</code> file beside <code>fluxdl-browser.exe</code> to store profile/data in <code>./data/</code> next to the executable.</div>
       <div class="item"><strong>License:</strong> Dual-licensed under MIT OR Apache-2.0.</div>
-      <button id="updBtn">Check GitHub Releases</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button id="updBtn">Check for updates</button>
+        <button id="applyUpdBtn2" style="display:none;background:rgba(255,255,255,0.08);">Update now</button>
+      </div>
     </div>
   </div>
 <script>
   const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
+  const doUpdate = () => send({ type: "apply_update" });
   document.getElementById("updBtn").onclick = () => send({ type: "check_updates" });
-  window.fluxdlPage = { render() {} };
+  document.getElementById("applyUpdBtn").onclick = doUpdate;
+  document.getElementById("applyUpdBtn2").onclick = doUpdate;
+  window.fluxdlPage = {
+    render(data) {
+      if (!data) return;
+      if (data.version) document.getElementById("verLabel").textContent = "v" + data.version;
+      const avail = data.updateAvailable;
+      document.getElementById("updateCard").style.display = avail ? "flex" : "none";
+      document.getElementById("applyUpdBtn2").style.display = avail ? "inline-block" : "none";
+      if (avail) document.getElementById("updateTag").textContent = avail;
+    }
+  };
 </script>
 </body>
 </html>"##;

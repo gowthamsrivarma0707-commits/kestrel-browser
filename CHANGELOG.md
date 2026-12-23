@@ -2,6 +2,13 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.6.2] - 2026-12-23
+### Added
+- **In-App Self-Updater:** `fluxdl://about` → *Check for updates* now shows an **Update now** button when a newer GitHub Release exists. It downloads the Windows release zip, verifies its SHA-256 against the release checksum, swaps the installed binaries in a detached helper process, and relaunches Kestrel automatically — no PowerShell prompts.
+
+### Fixed
+- **Ember Private Tabs (`Ctrl+Shift+N`):** WebView2's InPrivate controller API failed with `0x8007139F` on some WebView2 runtimes. Private tabs now use a dedicated per-process ephemeral profile with isolated storage, cookies wiped on close, and no history/session logging.
+
 ## [0.6.1] - 2026-12-23
 ### Fixed
 - **Windows Smart App Control / unknown publisher:** Both Windows executables now embed VERSIONINFO (company, product, description, version) and support SHA-256 Authenticode signing with RFC3161 timestamping via `scripts/sign-windows.ps1` and the release workflow. Installer clears `Zone.Identifier` and reports Smart App Control status with actionable steps.
