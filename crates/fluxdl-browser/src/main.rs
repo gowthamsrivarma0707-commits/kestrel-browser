@@ -156,7 +156,23 @@ fn main() -> Result<()> {
         _ => {}
     }
 
-    run_browser()
+    let startup_url = args.get(1).and_then(|a| {
+        let s = a.trim();
+        let lower = s.to_ascii_lowercase();
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("magnet:")
+            || lower.starts_with("file://")
+            || lower.ends_with(".html")
+            || lower.ends_with(".htm")
+        {
+            Some(s.to_string())
+        } else {
+            None
+        }
+    });
+
+    run_browser(startup_url)
 }
 
 #[cfg(feature = "gui")]
@@ -1922,7 +1938,7 @@ mod gui {
         }
     }
 
-    pub fn run() -> Result<()> {
+    pub fn run(startup_url: Option<String>) -> Result<()> {
         let daemon_port = AppConfig::load_or_create().map(|c| c.port).unwrap_or(7878);
         maybe_start_daemon(daemon_port);
         let profile_dir = portable_data_dir()
@@ -2196,6 +2212,27 @@ mod gui {
                 tabs.push(first_tab);
             } else if let Some(last) = tabs.last() {
                 let _ = last.webview.set_visible(true);
+            }
+        }
+        if let Some(open_url) = startup_url {
+            if let Ok(tab) = create_tab(
+                next_id,
+                &window,
+                &mut web_context,
+                &ctrl,
+                &store,
+                daemon_port,
+                &proxy,
+                Some(open_url),
+                true,
+                false,
+                false,
+            ) {
+                for t in &tabs {
+                    let _ = t.webview.set_visible(false);
+                }
+                next_id += 1;
+                tabs.push(tab);
             }
         }
         let mut active_id = tabs.last().map(|t| t.id).unwrap_or(1);
@@ -3216,10 +3253,33 @@ mod gui {
                         }
                         BrowserEvent::OpenDefaultBrowserSettings => {
                             #[cfg(windows)]
-                            let _ = std::process::Command::new("cmd")
-                                .args(["/c", "start", "", "ms-settings:defaultapps"])
-                                .spawn();
-                            toast = Some(("Opened Windows Default Apps".to_string(), false));
+                            {
+                                crate::register_kestrel_default_browser_hkcu();
+                                let ok = std::process::Command::new("cmd")
+                                    .args(["/c", "start", "", "ms-settings:defaultapps?registeredAppUser=Kestrel"])
+                                    .spawn()
+                                    .is_ok();
+                                if !ok {
+                                    let _ = std::process::Command::new("cmd")
+                                        .args(["/c", "start", "", "ms-settings:defaultapps"])
+                                        .spawn();
+                                }
+                                toast = Some((
+                                    "Registered Kestrel — click Kestrel in Default Apps to confirm".to_string(),
+                                    false,
+                                ));
+                            }
+                            #[cfg(target_os = "linux")]
+                            {
+                                let _ = std::process::Command::new("xdg-settings")
+                                    .args(["set", "default-web-browser", "kestrel.desktop"])
+                                    .spawn();
+                                toast = Some(("Requested default browser via xdg-settings".to_string(), false));
+                            }
+                            #[cfg(target_os = "macos")]
+                            {
+                                toast = Some(("Set Kestrel as default in System Settings → Desktop & Dock".to_string(), false));
+                            }
                         }
                         BrowserEvent::CheckUpdates => {
                             let repo = store.borrow().data.settings.update_repo.clone().unwrap_or_default();
@@ -3735,13 +3795,57 @@ mod gui {
     }
 }
 
+#[cfg(all(feature = "gui", windows))]
+fn register_kestrel_default_browser_hkcu() {
+        use std::os::windows::process::CommandExt;
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let exe_s = exe.to_string_lossy();
+        let cmd_val = format!("\"{exe_s}\" \"%1\"");
+        let icon_val = format!("{exe_s},0");
+        let entries: &[(&str, Option<&str>, &str)] = &[
+            (r"HKCU\Software\Classes\KestrelHTML", None, "Kestrel HTML Document"),
+            (r"HKCU\Software\Classes\KestrelHTML\DefaultIcon", None, &icon_val),
+            (r"HKCU\Software\Classes\KestrelHTML\shell\open\command", None, &cmd_val),
+            (r"HKCU\Software\Classes\KestrelHTML\Application", Some("ApplicationName"), "Kestrel"),
+            (r"HKCU\Software\Classes\KestrelHTML\Application", Some("ApplicationDescription"), "Kestrel x Aegis Privacy Browser"),
+            (r"HKCU\Software\Classes\KestrelHTML\Application", Some("ApplicationIcon"), &icon_val),
+            (r"HKCU\Software\Clients\StartMenuInternet\Kestrel", None, "Kestrel"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Kestrel\DefaultIcon", None, &icon_val),
+            (r"HKCU\Software\Clients\StartMenuInternet\Kestrel\shell\open\command", None, &exe_s),
+            (r"HKCU\Software\Clients\StartMenuInternet\Kestrel\Capabilities", Some("ApplicationName"), "Kestrel"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Kestrel\Capabilities", Some("ApplicationDescription"), "Kestrel x Aegis Privacy Browser"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Kestrel\Capabilities", Some("ApplicationIcon"), &icon_val),
+            (r"HKCU\Software\Clients\StartMenuInternet\Kestrel\Capabilities\URLAssociations", Some("http"), "KestrelHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Kestrel\Capabilities\URLAssociations", Some("https"), "KestrelHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Kestrel\Capabilities\FileAssociations", Some(".htm"), "KestrelHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Kestrel\Capabilities\FileAssociations", Some(".html"), "KestrelHTML"),
+            (r"HKCU\Software\RegisteredApplications", Some("Kestrel"), r"Software\Clients\StartMenuInternet\Kestrel\Capabilities"),
+        ];
+        for (key, value_name, data) in entries {
+            let mut c = std::process::Command::new("reg");
+            c.args(["add", key]);
+            match value_name {
+                Some(vn) => { c.args(["/v", vn]); }
+                None => { c.arg("/ve"); }
+            }
+            c.args(["/t", "REG_SZ", "/d", data, "/f"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(0x0800_0000);
+            let _ = c.status();
+        }
+    }
+
 #[cfg(feature = "gui")]
-fn run_browser() -> Result<()> {
-    gui::run()
+fn run_browser(startup_url: Option<String>) -> Result<()> {
+    gui::run(startup_url)
 }
 
 #[cfg(not(feature = "gui"))]
-fn run_browser() -> Result<()> {
+fn run_browser(_startup_url: Option<String>) -> Result<()> {
     println!(
         "FluxDL Privacy Browser built in headless mode.\n\
          - Test Shields routing: fluxdl-browser --check \"http://example.com/?utm_source=demo\"\n\

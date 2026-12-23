@@ -2,6 +2,12 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.5.0] - 2026-12-23
+### Added
+- **Customizable New Tab Background Wallpapers:** Floating `Customize` drawer on `fluxdl://newtab` with 6 offline presets (`Kestrel`, `Aurora`, `Sunset`, `Cosmos`, `Forest`, `Minimal`), local image upload (PNG/JPG/WebP/GIF up to 12 MB), custom `https://` URL, Dim (`0–85%`) & Blur (`0–16px`) sliders, and Show Stats / Show Shortcuts toggles.
+- **Set as Default Browser Button:** One-click button on both New Tab and Settings → General that registers Kestrel under `HKCU` (no admin required) for `http`, `https`, `.htm`, and `.html`, supports CLI startup URLs when clicked from other apps, and opens Windows Default Apps directly to Kestrel.
+- **Release Pipeline Fix:** Cross-platform workflow publishes Windows + Linux (and macOS when available) cleanly even if the GitHub macOS runner queue cancels.
+
 ## [0.4.0] - 2026-12-23
 ### Added
 - **Chrome-style Tab Groups:** Right-click any tab → *Add tab to group* (create named groups with 8 colors, collapse/expand colored group pills, rename, recolor, ungroup, close group).

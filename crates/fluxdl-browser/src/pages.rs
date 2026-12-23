@@ -178,6 +178,7 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
       <button id="openSettings">Settings</button>
       <button id="openLogin">Account</button>
       <button id="openDownloads">FluxDL Downloads</button>
+      <button id="setDefaultBtn" style="border-color:rgba(249,115,22,0.45);color:#fdba74">Set as Default</button>
     </div>
   </div>
 
@@ -377,6 +378,7 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
   document.getElementById("openSettings").onclick = () => send({ type: "page_navigate", url: "fluxdl://settings" });
   document.getElementById("openLogin").onclick = () => send({ type: "page_navigate", url: "fluxdl://login" });
   document.getElementById("openDownloads").onclick = () => send({ type: "page_open_downloads" });
+  document.getElementById("setDefaultBtn").onclick = () => send({ type: "open_default_browser_settings" });
 
   window.fluxdlPage = {
     render(data) {
@@ -997,10 +999,10 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         </div>
         <div class="row">
           <div>
-            <div class="lbl">Default Browser (Windows)</div>
-            <div class="desc">Open Windows Settings to set your default HTTP/HTTPS handler.</div>
+            <div class="lbl">Set Kestrel as Default Browser</div>
+            <div class="desc">Registers Kestrel for HTTP/HTTPS &amp; HTML links (no admin required) and opens Windows Default Apps so you can pick Kestrel in one click.</div>
           </div>
-          <button class="btn" id="defaultBrowserBtn">Open Windows Settings</button>
+          <button class="btn primary" id="defaultBrowserBtn">Set as Default Browser</button>
         </div>
       </div>
     </section>
@@ -1310,7 +1312,7 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         </div>
         <div class="row">
           <div>
-            <div class="lbl">Kestrel &times; Aegis v0.4.0</div>
+            <div class="lbl">Kestrel &times; Aegis v0.5.0</div>
             <div class="desc">Rust + WebView2 + adblock-rust + Tokio HTTP/CONNECT/SOCKS5 proxy + FluxDL (HTTP/FTP/yt-dlp/aria2c/BitTorrent).</div>
           </div>
           <div style="display:flex;gap:8px">
@@ -2495,7 +2497,7 @@ pub const ABOUT_HTML: &str = r##"<!doctype html>
 <body>
   <div class="wrap">
     <div>
-      <h1>Kestrel &times; Aegis v0.4.0</h1>
+      <h1>Kestrel &times; Aegis v0.5.0</h1>
       <p class="sub">Lightweight Rust privacy browser with Brave-grade adblock, fail-closed Tor/WireGuard routing, tab groups, bookmark folders, and FluxDL turbo downloads.</p>
     </div>
     <div class="card">
