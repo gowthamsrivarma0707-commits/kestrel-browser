@@ -147,8 +147,8 @@ fn main() -> Result<()> {
 mod gui {
     use super::*;
     use crate::shields_bridge::{
-        is_internal_page, BrowserAction, INTERNAL_BOOKMARKS, INTERNAL_HISTORY, INTERNAL_LOGIN,
-        INTERNAL_NETWORK, INTERNAL_NEWTAB, INTERNAL_SETTINGS,
+        is_internal_page, BrowserAction, INTERNAL_BOOKMARKS, INTERNAL_DOWNLOADS, INTERNAL_HISTORY,
+        INTERNAL_LOGIN, INTERNAL_NETWORK, INTERNAL_NEWTAB, INTERNAL_SETTINGS,
     };
     use crate::storage::{SearchEngine, UserProfile};
     use aegis_network::{
@@ -181,6 +181,7 @@ mod gui {
         net_ctrl: Arc<tokio::sync::RwLock<NetworkController>>,
         health: Mutex<TransportHealth>,
         wg_msg: Mutex<Option<(bool, String)>>,
+        downloads: Mutex<(bool, Vec<serde_json::Value>)>,
     }
 
     static AEGIS: OnceLock<AegisRuntime> = OnceLock::new();
@@ -230,6 +231,7 @@ mod gui {
             net_ctrl,
             health: Mutex::new(initial_health),
             wg_msg: Mutex::new(None),
+            downloads: Mutex::new((false, Vec::new())),
         });
         Some(port)
     }
@@ -417,6 +419,14 @@ mod gui {
         },
         ProbeNetwork,
         ValidateWireGuard(String),
+        DlRefresh,
+        DlUpdated { online: bool, tasks: Vec<serde_json::Value> },
+        DlAdd { url: String, mode: String },
+        DlPause(String),
+        DlResume(String),
+        DlRemove(String),
+        DlClearCompleted,
+        DlOpenFolder(String),
         TitleChanged { tab_id: u64, title: String },
         PageFinished { tab_id: u64, url: String },
         DownloadCompleted { ok: bool, name: String },
@@ -500,6 +510,13 @@ mod gui {
         },
         ProbeNetwork,
         ValidateWg { conf: String },
+        DlRefresh,
+        DlAdd { url: String, mode: String },
+        DlPause { id: String },
+        DlResume { id: String },
+        DlRemove { id: String },
+        DlClearCompleted,
+        DlOpenFolder { path: String },
     }
 
     struct Tab {
@@ -540,6 +557,7 @@ mod gui {
             INTERNAL_SETTINGS => (pages::SETTINGS_HTML, "Settings"),
             INTERNAL_LOGIN => (pages::LOGIN_HTML, "Account"),
             INTERNAL_NETWORK => (pages::NETWORK_HTML, "Network & Anonymity"),
+            INTERNAL_DOWNLOADS => (pages::DOWNLOADS_HTML, "Downloads"),
             _ => (pages::NEWTAB_HTML, "New Tab"),
         }
     }
@@ -551,7 +569,7 @@ mod gui {
         }
         let mut hosts: Vec<String> = store.data.disabled_shield_hosts.iter().cloned().collect();
         hosts.sort();
-        let (proxy_addr, proxy_stats, net_health, kill_tripped, wg_message) =
+        let (proxy_addr, proxy_stats, net_health, kill_tripped, wg_message, dl_online, dl_tasks) =
             if let Some(aegis) = AEGIS.get() {
                 let tripped = aegis
                     .net_ctrl
@@ -564,15 +582,22 @@ mod gui {
                     .lock()
                     .ok()
                     .and_then(|m| m.as_ref().map(|(ok, text)| serde_json::json!({ "ok": ok, "text": text })));
+                let (don, dtasks) = aegis
+                    .downloads
+                    .lock()
+                    .map(|d| d.clone())
+                    .unwrap_or((false, Vec::new()));
                 (
                     Some(aegis.handle.local_addr().to_string()),
                     Some(aegis.handle.stats()),
                     Some(health),
                     tripped,
                     wg,
+                    don,
+                    dtasks,
                 )
             } else {
-                (None, None, None, false, None)
+                (None, None, None, false, None, false, Vec::new())
             };
         let payload = serde_json::json!({
             "bookmarks": store.data.bookmarks,
@@ -589,6 +614,8 @@ mod gui {
             "netHealth": net_health,
             "killSwitchTripped": kill_tripped,
             "wgMessage": wg_message,
+            "downloadsOnline": dl_online,
+            "downloads": dl_tasks,
         });
         if let Ok(json) = serde_json::to_string(&payload) {
             let js = format!("window.fluxdlPage && window.fluxdlPage.render({json});");
@@ -744,6 +771,118 @@ mod gui {
                     });
                 }
             }
+        });
+    }
+
+    fn poll_daemon_downloads(proxy: EventLoopProxy<BrowserEvent>) {
+        std::thread::spawn(move || {
+            let Ok(cfg) = AppConfig::load_or_create() else {
+                let _ = proxy.send_event(BrowserEvent::DlUpdated {
+                    online: false,
+                    tasks: Vec::new(),
+                });
+                return;
+            };
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            let url = format!("http://127.0.0.1:{}/api/tasks", cfg.port);
+            let res = rt.block_on(async {
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(2))
+                    .build()?;
+                client.get(&url).bearer_auth(&cfg.auth_token).send().await
+            });
+            match res {
+                Ok(r) if r.status().is_success() => {
+                    let tasks = rt
+                        .block_on(r.json::<Vec<serde_json::Value>>())
+                        .unwrap_or_default();
+                    let _ = proxy.send_event(BrowserEvent::DlUpdated {
+                        online: true,
+                        tasks,
+                    });
+                }
+                _ => {
+                    let _ = proxy.send_event(BrowserEvent::DlUpdated {
+                        online: false,
+                        tasks: Vec::new(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn daemon_task_action(method: reqwest::Method, path_suffix: String, proxy: EventLoopProxy<BrowserEvent>) {
+        std::thread::spawn(move || {
+            let Ok(cfg) = AppConfig::load_or_create() else {
+                return;
+            };
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            let url = format!("http://127.0.0.1:{}{path_suffix}", cfg.port);
+            let _ = rt.block_on(async {
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(3))
+                    .build()?;
+                client
+                    .request(method, &url)
+                    .bearer_auth(&cfg.auth_token)
+                    .send()
+                    .await
+            });
+            poll_daemon_downloads(proxy);
+        });
+    }
+
+    fn daemon_clear_completed(proxy: EventLoopProxy<BrowserEvent>) {
+        std::thread::spawn(move || {
+            let Ok(cfg) = AppConfig::load_or_create() else {
+                return;
+            };
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            let base = format!("http://127.0.0.1:{}", cfg.port);
+            let _ = rt.block_on(async {
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(3))
+                    .build()?;
+                let resp = client
+                    .get(format!("{base}/api/tasks"))
+                    .bearer_auth(&cfg.auth_token)
+                    .send()
+                    .await?;
+                let tasks: Vec<serde_json::Value> = resp.json().await.unwrap_or_default();
+                for t in tasks {
+                    let is_done = t
+                        .get("status")
+                        .and_then(|s| s.get("state"))
+                        .and_then(|v| v.as_str())
+                        == Some("completed");
+                    if is_done {
+                        if let Some(id) = t.get("id").and_then(|v| v.as_str()) {
+                            let _ = client
+                                .delete(format!("{base}/api/tasks/{id}"))
+                                .bearer_auth(&cfg.auth_token)
+                                .send()
+                                .await;
+                        }
+                    }
+                }
+                Ok::<(), anyhow::Error>(())
+            });
+            poll_daemon_downloads(proxy);
         });
     }
 
@@ -1017,6 +1156,13 @@ mod gui {
                     },
                     PageMsg::ProbeNetwork => BrowserEvent::ProbeNetwork,
                     PageMsg::ValidateWg { conf } => BrowserEvent::ValidateWireGuard(conf),
+                    PageMsg::DlRefresh => BrowserEvent::DlRefresh,
+                    PageMsg::DlAdd { url, mode } => BrowserEvent::DlAdd { url, mode },
+                    PageMsg::DlPause { id } => BrowserEvent::DlPause(id),
+                    PageMsg::DlResume { id } => BrowserEvent::DlResume(id),
+                    PageMsg::DlRemove { id } => BrowserEvent::DlRemove(id),
+                    PageMsg::DlClearCompleted => BrowserEvent::DlClearCompleted,
+                    PageMsg::DlOpenFolder { path } => BrowserEvent::DlOpenFolder(path),
                     PageMsg::Shortcut { .. } => unreachable!(),
                 };
                 let _ = proxy_ipc.send_event(ev);
@@ -1672,12 +1818,9 @@ mod gui {
                             return;
                         }
                         BrowserEvent::OpenDownloads => {
-                            let port = AppConfig::load_or_create()
-                                .map(|c| c.port)
-                                .unwrap_or(daemon_port);
-                            let url = format!("http://127.0.0.1:{port}");
-                            if let Some(existing) =
-                                tabs.iter().find(|t| is_daemon_url(&t.url.borrow(), port))
+                            if let Some(existing) = tabs
+                                .iter()
+                                .find(|t| t.url.borrow().as_str() == INTERNAL_DOWNLOADS)
                             {
                                 let eid = existing.id;
                                 activate_tab(&mut tabs, &mut active_id, eid);
@@ -1689,7 +1832,7 @@ mod gui {
                                 &store,
                                 daemon_port,
                                 &proxy,
-                                Some(url),
+                                Some(INTERNAL_DOWNLOADS.to_string()),
                                 true,
                                 false,
                             ) {
@@ -1701,11 +1844,82 @@ mod gui {
                                 tabs.push(tab);
                                 active_id = new_id;
                             }
-                            if !daemon_is_listening(port) {
-                                toast = Some((
-                                    format!("FluxDL daemon offline (run: fluxdl start)"),
-                                    true,
-                                ));
+                            maybe_start_daemon(daemon_port);
+                            poll_daemon_downloads(proxy.clone());
+                        }
+                        BrowserEvent::DlRefresh => {
+                            poll_daemon_downloads(proxy.clone());
+                            return;
+                        }
+                        BrowserEvent::DlUpdated { online, tasks } => {
+                            if let Some(aegis) = AEGIS.get() {
+                                if let Ok(mut d) = aegis.downloads.lock() {
+                                    *d = (online, tasks);
+                                }
+                            }
+                            for t in &tabs {
+                                if t.url.borrow().as_str() == INTERNAL_DOWNLOADS {
+                                    render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                }
+                            }
+                            return;
+                        }
+                        BrowserEvent::DlAdd { url, mode } => {
+                            let parsed_mode = match mode.as_str() {
+                                "video" => AddMode::Video,
+                                "http" => AddMode::Http,
+                                "torrent" => AddMode::Torrent,
+                                _ => AddMode::Auto,
+                            };
+                            maybe_start_daemon(daemon_port);
+                            forward_to_daemon_with_mode(
+                                url,
+                                parsed_mode,
+                                "download".to_string(),
+                                proxy.clone(),
+                            );
+                            poll_daemon_downloads(proxy.clone());
+                        }
+                        BrowserEvent::DlPause(id) => {
+                            daemon_task_action(
+                                reqwest::Method::POST,
+                                format!("/api/tasks/{id}/pause"),
+                                proxy.clone(),
+                            );
+                        }
+                        BrowserEvent::DlResume(id) => {
+                            daemon_task_action(
+                                reqwest::Method::POST,
+                                format!("/api/tasks/{id}/resume"),
+                                proxy.clone(),
+                            );
+                        }
+                        BrowserEvent::DlRemove(id) => {
+                            daemon_task_action(
+                                reqwest::Method::DELETE,
+                                format!("/api/tasks/{id}"),
+                                proxy.clone(),
+                            );
+                        }
+                        BrowserEvent::DlClearCompleted => {
+                            daemon_clear_completed(proxy.clone());
+                        }
+                        BrowserEvent::DlOpenFolder(path) => {
+                            #[cfg(windows)]
+                            {
+                                if !path.trim().is_empty() && std::path::Path::new(&path).exists() {
+                                    let _ = std::process::Command::new("explorer")
+                                        .arg(format!("/select,{path}"))
+                                        .spawn();
+                                } else if let Ok(cfg) = AppConfig::load_or_create() {
+                                    let _ = std::process::Command::new("explorer")
+                                        .arg(&cfg.download_dir)
+                                        .spawn();
+                                }
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                let _ = path;
                             }
                         }
                         BrowserEvent::DownloadVideo => {

@@ -1443,3 +1443,312 @@ pub const NETWORK_HTML: &str = r##"<!doctype html>
 </script>
 </body>
 </html>"##;
+
+pub const DOWNLOADS_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Downloads</title>
+<style>
+  :root {
+    --bg: #0b0d12;
+    --card: #161922;
+    --border: rgba(255,255,255,0.09);
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --accent: #fb542b;
+    --ok: #22c55e;
+    --err: #ef4444;
+    --video: #f97316;
+    --torrent: #a855f7;
+    --http: #38bdf8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    background: var(--bg); color: var(--text); padding: 28px 24px 60px; min-height: 100vh;
+  }
+  .wrap { max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  .head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 26px; letter-spacing: -0.02em; }
+  .sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+  .head-right { display: flex; align-items: center; gap: 8px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 600; background: rgba(239,68,68,0.16); color: #fecaca;
+    border: 1px solid rgba(239,68,68,0.4);
+  }
+  .pill.on { background: rgba(34,197,94,0.15); color: #bbf7d0; border-color: rgba(34,197,94,0.45); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+  .add-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+    padding: 14px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+  }
+  .add-card input {
+    flex: 1; min-width: 240px; padding: 10px 13px; border-radius: 10px;
+    border: 1px solid var(--border); background: #0d1016; color: var(--text);
+    font-size: 13px; outline: none;
+  }
+  .add-card input:focus { border-color: rgba(251,84,43,0.65); }
+  select {
+    padding: 10px 11px; border-radius: 10px; border: 1px solid var(--border);
+    background: #0d1016; color: var(--text); font-size: 12.5px; outline: none;
+  }
+  button.btn {
+    padding: 8px 13px; border-radius: 9px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.04); color: var(--text); cursor: pointer;
+    font-size: 12.5px; font-weight: 500;
+  }
+  button.btn:hover { border-color: rgba(255,255,255,0.26); }
+  button.btn.primary {
+    padding: 10px 18px; background: linear-gradient(135deg, #fb542b, #ea580c);
+    border-color: transparent; color: #fff; font-weight: 600;
+  }
+  button.btn.primary:hover { filter: brightness(1.08); }
+  button.btn.danger:hover { border-color: rgba(239,68,68,0.55); color: #fca5a5; }
+
+  .summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .stat { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
+  .stat .num { font-size: 20px; font-weight: 700; }
+  .stat .k { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+  .list { display: flex; flex-direction: column; gap: 10px; }
+  .task {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 9px;
+  }
+  .t-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .t-left { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
+  .proto {
+    padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 700;
+    letter-spacing: 0.05em; text-transform: uppercase; flex: 0 0 auto;
+    background: rgba(56,189,248,0.16); color: #7dd3fc;
+  }
+  .proto.video { background: rgba(249,115,22,0.18); color: #fdba74; }
+  .proto.magnet, .proto.torrent_file, .proto.torrent_url { background: rgba(168,85,247,0.18); color: #e9d5ff; }
+  .proto.ftp { background: rgba(34,197,94,0.16); color: #86efac; }
+  .t-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .t-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+  .t-actions button { padding: 5px 10px; font-size: 11.5px; }
+
+  .bar-bg { height: 6px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
+  .bar-fill {
+    height: 100%; border-radius: 999px;
+    background: linear-gradient(90deg, #fb542b, #ff8f3f);
+    transition: width 250ms ease;
+  }
+  .bar-fill.done { background: var(--ok); }
+  .bar-fill.failed { background: var(--err); }
+
+  .t-meta { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 11.5px; color: var(--muted); flex-wrap: wrap; }
+  .err-txt { color: #fca5a5; }
+  .empty {
+    background: var(--card); border: 1px dashed var(--border); border-radius: 14px;
+    padding: 36px 20px; text-align: center; color: var(--muted); font-size: 13.5px;
+  }
+  @media (max-width: 640px) { .summary { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <h1>Downloads</h1>
+        <div class="sub">Segmented HTTP (up to 32x) &middot; yt-dlp + aria2c Video &middot; BitTorrent &middot; FTP</div>
+      </div>
+      <div class="head-right">
+        <span class="pill" id="daemonPill"><span class="dot"></span><span id="daemonTxt">Checking...</span></span>
+        <button class="btn" id="openFolderBtn">Open Folder</button>
+        <button class="btn" id="clearDoneBtn">Clear Completed</button>
+      </div>
+    </div>
+
+    <form class="add-card" id="addForm">
+      <input id="urlInput" placeholder="Paste HTTP/HTTPS link, YouTube/Instagram video URL, magnet:, .torrent, or FTP..." autocomplete="off" />
+      <select id="modeSelect">
+        <option value="auto">Auto</option>
+        <option value="video">Fast Video (yt-dlp + aria2c)</option>
+        <option value="http">HTTP (Segmented)</option>
+        <option value="torrent">Torrent / Magnet</option>
+      </select>
+      <button type="submit" class="btn primary">Download</button>
+    </form>
+
+    <div class="summary">
+      <div class="stat"><div class="num" id="sumActive">0</div><div class="k">Active</div></div>
+      <div class="stat"><div class="num" style="color:#22c55e" id="sumDone">0</div><div class="k">Completed</div></div>
+      <div class="stat"><div class="num" style="color:#fb923c" id="sumSpeed">0 B/s</div><div class="k">Total Speed</div></div>
+      <div class="stat"><div class="num" id="sumTotal">0</div><div class="k">Total Tasks</div></div>
+    </div>
+
+    <div class="list" id="taskList"></div>
+  </div>
+
+<script>
+  const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
+
+  function fmtBytes(n) {
+    if (!n || n <= 0) return "0 B";
+    const u = ["B","KB","MB","GB","TB"];
+    let i = 0, v = n;
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return (v >= 10 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + " " + u[i];
+  }
+  function fmtEta(s) {
+    if (!s || s <= 0) return "";
+    if (s < 60) return s + "s left";
+    const m = Math.floor(s / 60), r = s % 60;
+    if (m < 60) return m + "m " + r + "s left";
+    return Math.floor(m / 60) + "h " + (m % 60) + "m left";
+  }
+
+  document.getElementById("addForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const url = document.getElementById("urlInput").value.trim();
+    if (!url) return;
+    const mode = document.getElementById("modeSelect").value;
+    send({ type: "dl_add", url, mode });
+    document.getElementById("urlInput").value = "";
+  });
+  document.getElementById("openFolderBtn").onclick = () => send({ type: "dl_open_folder", path: "" });
+  document.getElementById("clearDoneBtn").onclick = () => send({ type: "dl_clear_completed" });
+
+  // Live refresh every 1s while Downloads page is open
+  setInterval(() => send({ type: "dl_refresh" }), 1000);
+
+  function renderTasks(tasks, online) {
+    const pill = document.getElementById("daemonPill");
+    const txt = document.getElementById("daemonTxt");
+    pill.className = "pill" + (online ? " on" : "");
+    txt.textContent = online ? "FluxDL Online" : "FluxDL Offline";
+
+    let active = 0, done = 0, totalSpeed = 0;
+    (tasks || []).forEach((t) => {
+      const st = (t.status && t.status.state) || "";
+      if (st === "downloading" || st === "resolving" || st === "queued") {
+        active++;
+        totalSpeed += t.download_speed_bps || 0;
+      } else if (st === "completed") {
+        done++;
+      }
+    });
+    document.getElementById("sumActive").textContent = String(active);
+    document.getElementById("sumDone").textContent = String(done);
+    document.getElementById("sumSpeed").textContent = fmtBytes(totalSpeed) + "/s";
+    document.getElementById("sumTotal").textContent = String((tasks || []).length);
+
+    const list = document.getElementById("taskList");
+    list.innerHTML = "";
+    if (!tasks || !tasks.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = online
+        ? "No downloads yet. Paste any link, magnet:, or video URL above — or press the ⚡ button on any video page."
+        : "FluxDL daemon is offline. Kestrel auto-starts it, or run fluxdl.exe start.";
+      list.appendChild(empty);
+      return;
+    }
+
+    tasks.forEach((t) => {
+      const st = (t.status && t.status.state) || "queued";
+      const isVideo = t.protocol === "video";
+      const pct = st === "completed"
+        ? 100
+        : (t.total_bytes && t.total_bytes > 0)
+          ? Math.min(100, Math.round((t.downloaded_bytes / t.total_bytes) * 100))
+          : 0;
+
+      const card = document.createElement("div");
+      card.className = "task";
+
+      const top = document.createElement("div");
+      top.className = "t-top";
+      const left = document.createElement("div");
+      left.className = "t-left";
+      const proto = document.createElement("span");
+      proto.className = "proto " + (t.protocol || "http");
+      proto.textContent = (t.protocol || "http").replace("_", " ");
+      const name = document.createElement("div");
+      name.className = "t-name";
+      name.textContent = t.name || t.url;
+      name.title = t.url;
+      left.appendChild(proto);
+      left.appendChild(name);
+
+      const acts = document.createElement("div");
+      acts.className = "t-actions";
+      if (st === "downloading" || st === "resolving" || st === "queued") {
+        const pb = document.createElement("button");
+        pb.className = "btn";
+        pb.textContent = "Pause";
+        pb.onclick = () => send({ type: "dl_pause", id: t.id });
+        acts.appendChild(pb);
+      } else if (st === "paused" || st === "failed") {
+        const rb = document.createElement("button");
+        rb.className = "btn";
+        rb.textContent = "Resume";
+        rb.onclick = () => send({ type: "dl_resume", id: t.id });
+        acts.appendChild(rb);
+      }
+      if (t.output_path) {
+        const fb = document.createElement("button");
+        fb.className = "btn";
+        fb.textContent = "Show";
+        fb.onclick = () => send({ type: "dl_open_folder", path: t.output_path });
+        acts.appendChild(fb);
+      }
+      const del = document.createElement("button");
+      del.className = "btn danger";
+      del.textContent = "Remove";
+      del.onclick = () => send({ type: "dl_remove", id: t.id });
+      acts.appendChild(del);
+
+      top.appendChild(left);
+      top.appendChild(acts);
+
+      const barBg = document.createElement("div");
+      barBg.className = "bar-bg";
+      const barFill = document.createElement("div");
+      barFill.className = "bar-fill" + (st === "completed" ? " done" : st === "failed" ? " failed" : "");
+      barFill.style.width = pct + "%";
+      barBg.appendChild(barFill);
+
+      const meta = document.createElement("div");
+      meta.className = "t-meta";
+      const mLeft = document.createElement("span");
+      const sizePart = isVideo && t.total_bytes === 100
+        ? pct + "%"
+        : (fmtBytes(t.downloaded_bytes) + (t.total_bytes ? " / " + fmtBytes(t.total_bytes) : "") + " (" + pct + "%)");
+      mLeft.textContent = st.toUpperCase() + " · " + sizePart
+        + (t.peers_or_connections > 0 ? " · " + t.peers_or_connections + " conn" : "");
+      if (st === "failed" && t.status.error) {
+        mLeft.textContent = "FAILED · " + t.status.error;
+        mLeft.className = "err-txt";
+      }
+      const mRight = document.createElement("span");
+      const spd = (t.download_speed_bps && t.download_speed_bps > 0) ? fmtBytes(t.download_speed_bps) + "/s" : "";
+      const eta = fmtEta(t.eta_seconds);
+      mRight.textContent = [spd, eta].filter(Boolean).join(" · ");
+
+      meta.appendChild(mLeft);
+      meta.appendChild(mRight);
+
+      card.appendChild(top);
+      card.appendChild(barBg);
+      card.appendChild(meta);
+      list.appendChild(card);
+    });
+  }
+
+  window.fluxdlPage = {
+    render(data) {
+      if ("downloadsOnline" in data) {
+        renderTasks(data.downloads || [], !!data.downloadsOnline);
+      }
+    }
+  };
+</script>
+</body>
+</html>"##;
