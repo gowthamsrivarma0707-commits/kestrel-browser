@@ -1,4 +1,4 @@
-# Kestrel × Aegis Browser & FluxDL (v0.6.2)
+# Kestrel × Aegis Browser & FluxDL (v0.6.3)
 
 A lightweight (~5 MB) Rust privacy browser for Windows combining **Brave-grade `adblock-rust` (144k+ rules)**, **Chrome-style Tab Groups & Bookmark Folders**, **Split View**, **Ember self-destructing tabs**, **fail-closed Tor / WireGuard routing**, and the **FluxDL** turbo multi-connection + video/BitTorrent download engine.
 
