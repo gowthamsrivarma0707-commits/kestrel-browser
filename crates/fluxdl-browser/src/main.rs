@@ -905,8 +905,12 @@ mod gui {
     }
 
     fn is_daemon_url(url: &str, port: u16) -> bool {
-        url.starts_with(&format!("http://127.0.0.1:{port}"))
-            || url.starts_with(&format!("http://localhost:{port}"))
+        let Ok(parsed) = url::Url::parse(url) else {
+            return false;
+        };
+        parsed.scheme() == "http"
+            && matches!(parsed.host_str(), Some("127.0.0.1") | Some("localhost"))
+            && parsed.port_or_known_default() == Some(port)
     }
 
     fn is_inert_scheme(url: &str) -> bool {
@@ -932,10 +936,13 @@ mod gui {
         for entry in std::fs::read_dir(src)? {
             let entry = entry?;
             let ty = entry.file_type()?;
+            if ty.is_symlink() {
+                continue;
+            }
             let target = dst.join(entry.file_name());
             if ty.is_dir() {
                 copy_dir_recursive(&entry.path(), &target)?;
-            } else {
+            } else if ty.is_file() {
                 std::fs::copy(entry.path(), target)?;
             }
         }
@@ -3913,14 +3920,34 @@ mod gui {
                                 let slug = src
                                     .file_name()
                                     .and_then(|n| n.to_str())
+                                    .filter(|s| {
+                                        !s.is_empty()
+                                            && *s != "."
+                                            && *s != ".."
+                                            && !s.contains('/')
+                                            && !s.contains('\\')
+                                    })
                                     .unwrap_or("extension")
                                     .to_string();
-                                let dst = extensions_dir().join(slug);
+                                let ext_root = extensions_dir();
+                                let dst = ext_root.join(&slug);
                                 let target = if dst == src {
                                     src
                                 } else {
-                                    let _ = std::fs::remove_dir_all(&dst);
-                                    if copy_dir_recursive(&src, &dst).is_ok() { dst } else { src }
+                                    let tmp = ext_root.join(format!("{slug}.tmp"));
+                                    let _ = std::fs::remove_dir_all(&tmp);
+                                    if copy_dir_recursive(&src, &tmp).is_ok() {
+                                        let _ = std::fs::remove_dir_all(&dst);
+                                        if std::fs::rename(&tmp, &dst).is_ok() {
+                                            dst
+                                        } else {
+                                            let _ = std::fs::remove_dir_all(&tmp);
+                                            src
+                                        }
+                                    } else {
+                                        let _ = std::fs::remove_dir_all(&tmp);
+                                        src
+                                    }
                                 };
                                 if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
                                     wv2_add_extension(tab, &target, proxy.clone());

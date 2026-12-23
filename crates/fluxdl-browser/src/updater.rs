@@ -34,6 +34,33 @@ fn http_client() -> Result<reqwest::Client> {
         .build()?)
 }
 
+fn is_valid_release_tag(tag: &str) -> bool {
+    let raw = tag.strip_prefix('v').unwrap_or(tag);
+    let mut parts = raw.split('.');
+    let Some(a) = parts.next() else { return false };
+    let Some(b) = parts.next() else { return false };
+    let Some(c) = parts.next() else { return false };
+    if parts.next().is_some() {
+        return false;
+    }
+    [a, b, c]
+        .iter()
+        .all(|p| !p.is_empty() && p.len() <= 6 && p.bytes().all(|ch| ch.is_ascii_digit()))
+}
+
+fn is_allowed_github_download_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && matches!(
+            parsed.host_str(),
+            Some("github.com")
+                | Some("objects.githubusercontent.com")
+                | Some("release-assets.githubusercontent.com")
+        )
+}
+
 fn version_tuple(v: &str) -> (u64, u64, u64) {
     let mut parts = v.trim_start_matches('v').split('.');
     let n = |p: Option<&str>| p.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
@@ -76,6 +103,9 @@ pub fn check(repo: &str) -> Result<Option<UpdateInfo>> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    if !is_valid_release_tag(&tag) {
+        bail!("refusing invalid release tag: {tag}");
+    }
     if version_tuple(&tag) <= version_tuple(CURRENT_VERSION) {
         return Ok(None);
     }
@@ -98,12 +128,18 @@ pub fn check(repo: &str) -> Result<Option<UpdateInfo>> {
         .and_then(|n| n.as_str())
         .context("zip asset has no download URL")?
         .to_string();
+    if !is_allowed_github_download_url(&zip_url) {
+        bail!("refusing untrusted update download host");
+    }
     let sha_url = assets
         .iter()
         .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(&format!("{zip_name}.sha256")))
         .and_then(|a| a.get("browser_download_url"))
         .and_then(|n| n.as_str())
         .context("latest release is missing the .sha256 checksum asset")?;
+    if !is_allowed_github_download_url(sha_url) {
+        bail!("refusing untrusted checksum download host");
+    }
     let checksum_text = rt.block_on(async {
         client
             .get(sha_url)
@@ -130,6 +166,12 @@ pub fn check(repo: &str) -> Result<Option<UpdateInfo>> {
 
 /// Downloads and verifies the release archive, then extracts it to a temp staging dir.
 pub fn download_and_stage(info: &UpdateInfo) -> Result<PathBuf> {
+    if !is_valid_release_tag(&info.tag) {
+        bail!("refusing invalid release tag");
+    }
+    if !is_allowed_github_download_url(&info.zip_url) {
+        bail!("refusing untrusted update download URL");
+    }
     let base = std::env::temp_dir().join(format!(
         "kestrel-update-{}",
         info.tag.trim_start_matches('v')
@@ -167,16 +209,21 @@ pub fn download_and_stage(info: &UpdateInfo) -> Result<PathBuf> {
         .map(|s| s.success())
         .unwrap_or(false);
     if !ok {
-        // Windows without bsdtar: fall back to PowerShell's Expand-Archive.
-        let script = format!(
-            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-            zip_path.display(),
-            stage.display()
-        );
+        // Windows without bsdtar: fall back to PowerShell's Expand-Archive
+        // using env vars (never string-interpolated paths).
         let mut ps = Command::new("powershell");
         hide_window(&mut ps);
         let ps_ok = ps
-            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+            .env("KESTREL_ZIP", &zip_path)
+            .env("KESTREL_STAGE", &stage)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Expand-Archive -LiteralPath $env:KESTREL_ZIP -DestinationPath $env:KESTREL_STAGE -Force",
+            ])
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
@@ -213,14 +260,18 @@ fn copy_update_files(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn clear_zone_identifier(dir: &Path) {
-    let script = format!(
-        "Get-ChildItem -LiteralPath '{}' -Recurse -File | ForEach-Object {{ try {{ Unblock-File -LiteralPath $_.FullName }} catch {{}} }}",
-        dir.display()
-    );
     let mut ps = Command::new("powershell");
     hide_window(&mut ps);
     let _ = ps
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+        .env("KESTREL_INSTALL_DIR", dir)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            "Get-ChildItem -LiteralPath $env:KESTREL_INSTALL_DIR -Recurse -File | ForEach-Object { try { Unblock-File -LiteralPath $_.FullName } catch {} }",
+        ])
         .status();
 }
 
@@ -263,6 +314,20 @@ mod tests {
         assert!(version_tuple("v0.7.0") > version_tuple("0.6.9"));
         assert!(version_tuple("0.6.1") == version_tuple("v0.6.1"));
         assert!(version_tuple("v0.6.0") < version_tuple("0.6.1"));
+    }
+
+    #[test]
+    fn rejects_unsafe_tags_and_hosts() {
+        assert!(is_valid_release_tag("v0.6.4"));
+        assert!(is_valid_release_tag("1.2.3"));
+        assert!(!is_valid_release_tag("../../tmp"));
+        assert!(!is_valid_release_tag("v1.0.0';calc;'"));
+        assert!(!is_valid_release_tag("v1.0"));
+        assert!(is_allowed_github_download_url(
+            "https://github.com/owner/repo/releases/download/v0.6.4/app.zip"
+        ));
+        assert!(!is_allowed_github_download_url("http://github.com/a/b.zip"));
+        assert!(!is_allowed_github_download_url("https://evil.example/app.zip"));
     }
 }
 

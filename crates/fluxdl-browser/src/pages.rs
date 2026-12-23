@@ -239,7 +239,13 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
     const hasCustomImg = (bgState.useUpload && bgState.uploadData) || (bgState.url && /^https:\/\//i.test(bgState.url));
     if (hasCustomImg) {
       const src = (bgState.useUpload && bgState.uploadData) ? bgState.uploadData : bgState.url;
-      layer.style.backgroundImage = 'url("' + src.replace(/"/g, '%22') + '")';
+      const safeSrc = src
+        .replace(/\\/g, "%5C")
+        .replace(/"/g, "%22")
+        .replace(/\(/g, "%28")
+        .replace(/\)/g, "%29")
+        .replace(/\s/g, "%20");
+      layer.style.backgroundImage = 'url("' + safeSrc + '")';
       dotsEl.style.display = "none";
       dimEl.style.background = "rgba(6, 7, 11, " + (bgState.dim / 100).toFixed(2) + ")";
     } else {

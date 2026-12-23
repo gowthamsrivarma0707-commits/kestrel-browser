@@ -4,7 +4,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Path, Query, State,
     },
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Json, Response},
     routing::{delete, get, post},
     Router,
@@ -15,7 +15,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 #[derive(Clone)]
 pub struct ApiState {
@@ -48,11 +48,45 @@ struct ShieldsCheckReq {
     page_url: Option<String>,
 }
 
+pub fn is_loopback_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest.contains('/') || rest.contains('@') || rest.contains('?') || rest.contains('#') {
+        return false;
+    }
+    let (host, port_opt) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    let host_ok = matches!(host.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost");
+    let port_ok = port_opt
+        .map(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or(true);
+    host_ok && port_ok
+}
+
+fn is_loopback_host_header(headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let h = host.split(':').next().unwrap_or("").to_ascii_lowercase();
+    matches!(h.as_str(), "127.0.0.1" | "localhost")
+}
+
 pub fn build_router(state: ApiState) -> Router {
     let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_headers(Any)
-        .allow_methods(Any);
+        .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
+            origin.to_str().map(is_loopback_origin).unwrap_or(false)
+        }))
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::PATCH,
+            axum::http::Method::DELETE,
+        ]);
 
     Router::new()
         .route("/", get(serve_ui))
@@ -68,9 +102,16 @@ pub fn build_router(state: ApiState) -> Router {
         .with_state(state)
 }
 
-async fn serve_ui(State(state): State<ApiState>) -> Html<String> {
+async fn serve_ui(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    if !is_loopback_host_header(&headers) {
+        return (StatusCode::FORBIDDEN, "forbidden host").into_response();
+    }
     let html = ui::INDEX_HTML.replace("__FLUXDL_TOKEN__", &state.auth_token);
-    Html(html)
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Html(html),
+    )
+        .into_response()
 }
 
 async fn health() -> Json<HealthResp> {
@@ -201,11 +242,15 @@ async fn get_config(State(state): State<ApiState>, headers: HeaderMap) -> Respon
 async fn update_config(
     State(state): State<ApiState>,
     headers: HeaderMap,
-    Json(next): Json<AppConfig>,
+    Json(mut next): Json<AppConfig>,
 ) -> Response {
     if !is_authorized(&headers, None, &state.auth_token) {
         return unauthorized();
     }
+    // Never let HTTP callers rotate the auth token or rebind the daemon port.
+    let current = state.manager.config().await;
+    next.auth_token = current.auth_token;
+    next.port = current.port;
     match state.manager.update_config(next).await {
         Ok(cfg) => Json(cfg).into_response(),
         Err(err) => (
@@ -213,6 +258,20 @@ async fn update_config(
             Json(serde_json::json!({ "error": err.to_string() })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restricts_cors_to_loopback_origins_only() {
+        assert!(is_loopback_origin("http://127.0.0.1:7878"));
+        assert!(is_loopback_origin("http://localhost:7878"));
+        assert!(!is_loopback_origin("https://evil.example"));
+        assert!(!is_loopback_origin("http://127.0.0.1.evil.example"));
+        assert!(!is_loopback_origin("https://127.0.0.1:7878"));
     }
 }
 

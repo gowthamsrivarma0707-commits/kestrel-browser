@@ -2,6 +2,14 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.6.4] - 2026-12-24
+### Security
+- **Restricted daemon CORS & config rotation (`fluxdl-daemon`):** Removed wildcard `Access-Control-Allow-Origin: *`, restricted CORS to exact `http://127.0.0.1` / `http://localhost` origins, enforced loopback `Host` validation + `Cache-Control: no-store` on `GET /`, and prevented `PATCH /api/config` from rotating `auth_token` or `port`.
+- **Hardened self-updater (`updater.rs`):** Strictly validated release tags (`^v?\d+\.\d+\.\d+$`) and GitHub download URLs (`https://github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`), and passed paths to PowerShell via environment variables instead of string interpolation.
+- **Hardened extension copy (`main.rs`):** Skipped symlinks, validated extension folder slug names, and staged copies in a temp sibling before replacing existing extension folders.
+- **Exact URL parsing for `is_daemon_url()`:** Replaced prefix matching with parsed scheme, loopback host, and exact port checks.
+- **Escaped New Tab custom wallpaper URLs** inside CSS `url("...")` (`\`, `"`, `(`, `)`, whitespace).
+
 ## [0.6.3] - 2026-12-24
 ### Fixed
 - **Tab-Switch Lag Fixed:**
