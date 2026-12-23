@@ -41,7 +41,45 @@ A lightweight (~5 MB) Rust privacy browser for Windows combining **Brave-grade `
 | `Ctrl+L` / `Ctrl+F` / `Ctrl+R` | Address bar / Find in page / Reload |
 | `Ctrl+D` / `Ctrl+B` / `Ctrl+H` / `Ctrl+J` | Bookmark / Bookmarks / History / Downloads |
 
-## Build & Run
+## One-Line Install (Transparent & SHA-256 Verified)
+
+Every install script is open-source in [`scripts/`](scripts/) so you can read and audit every line before running it.
+
+### Windows — PowerShell
+```powershell
+irm https://raw.githubusercontent.com/gowthamsrivarma0707-commits/kestrel-browser/main/scripts/install.ps1 | iex
+```
+Portable mode (stores data in `./data` beside `fluxdl-browser.exe`):
+```powershell
+$s = irm https://raw.githubusercontent.com/gowthamsrivarma0707-commits/kestrel-browser/main/scripts/install.ps1; & ([scriptblock]::Create($s)) -Portable
+```
+Build locally from source with Cargo:
+```powershell
+$s = irm https://raw.githubusercontent.com/gowthamsrivarma0707-commits/kestrel-browser/main/scripts/install.ps1; & ([scriptblock]::Create($s)) -FromSource
+```
+
+### Windows — CMD (Command Prompt)
+```cmd
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/gowthamsrivarma0707-commits/kestrel-browser/main/scripts/install.ps1 | iex"
+```
+Or download and inspect [`scripts/install.cmd`](scripts/install.cmd) first:
+```cmd
+curl -fsSL https://raw.githubusercontent.com/gowthamsrivarma0707-commits/kestrel-browser/main/scripts/install.cmd -o install.cmd && type install.cmd && install.cmd
+```
+
+### Linux & macOS — Bash / Terminal
+```bash
+curl -fsSL https://raw.githubusercontent.com/gowthamsrivarma0707-commits/kestrel-browser/main/scripts/install.sh | bash
+```
+Build locally from source:
+```bash
+curl -fsSL https://raw.githubusercontent.com/gowthamsrivarma0707-commits/kestrel-browser/main/scripts/install.sh | KESTREL_FROM_SOURCE=1 bash
+```
+> **Linux note:** Prebuilt releases & source builds use GTK3 + WebKitGTK 4.1 (`sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev pkg-config` on Ubuntu/Debian).
+
+---
+
+## Build & Run Manually
 
 ```powershell
 # Run workspace tests
@@ -62,16 +100,21 @@ winget install --id yt-dlp.yt-dlp
 winget install --id aria2.aria2
 ```
 
-## Publishing to GitHub
+## Repository Transparency & GitHub Actions
 
-This repository includes `LICENSE-MIT`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, and GitHub Actions workflows in `.github/workflows/`:
-- `ci.yml` — runs `cargo test --workspace` and checks GUI builds on every push/PR.
-- `release.yml` — tags matching `v*` automatically build, zip (`Kestrel-vX.Y.Z-windows-x64.zip`), generate SHA-256 checksums, and publish a GitHub Release.
+All source code, UI files, install scripts, build rules, and release workflows live openly in this repository:
+- [`scripts/install.ps1`](scripts/install.ps1) — Windows PowerShell installer (SHA-256 verified)
+- [`scripts/install.cmd`](scripts/install.cmd) — Windows CMD wrapper
+- [`scripts/install.sh`](scripts/install.sh) — Linux & macOS Bash installer (SHA-256 verified)
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) — Automated tests & GUI check on push/PR
+- [`.github/workflows/release.yml`](.github/workflows/release.yml) — Cross-platform release builds (**Windows x64**, **Linux x64**, **macOS arm64**) with `.sha256` checksums on every `v*` tag
+- [`SECURITY.md`](SECURITY.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`LICENSE-MIT`](LICENSE-MIT)
+
+Push a release tag to trigger automated builds:
 
 ```powershell
-git remote add origin https://github.com/<your-username>/<repo-name>.git
+git remote add origin https://github.com/gowthamsrivarma0707-commits/kestrel-browser.git
 git push -u origin main
-git tag v0.4.0
 git push origin v0.4.0
 ```
 
