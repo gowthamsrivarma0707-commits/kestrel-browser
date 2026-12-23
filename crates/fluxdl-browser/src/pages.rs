@@ -1321,7 +1321,7 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         </div>
         <div class="row">
           <div>
-            <div class="lbl">Kestrel &times; Aegis v0.6.0</div>
+            <div class="lbl">Kestrel &times; Aegis <span id="settingsVerLabel">v0.6.3</span></div>
             <div class="desc">Rust + WebView2 + adblock-rust + Tokio HTTP/CONNECT/SOCKS5 proxy + FluxDL (HTTP/FTP/yt-dlp/aria2c/BitTorrent).</div>
           </div>
           <div style="display:flex;gap:8px">
@@ -1536,8 +1536,14 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
       document.getElementById("allowlistText").textContent = hosts.length
         ? "Shields OFF for: " + hosts.join(", ")
         : "No sites allowlisted.";
-      const hlen = Array.isArray(data.history) ? data.history.length : 0;
+      const hlen = typeof data.historyCount === "number"
+        ? data.historyCount
+        : (Array.isArray(data.history) ? data.history.length : 0);
       document.getElementById("historyCountText").textContent = hlen + " saved history entries.";
+      if (data.version) {
+        const vl = document.getElementById("settingsVerLabel");
+        if (vl) vl.textContent = "v" + data.version;
+      }
       if (data.totals) {
         document.getElementById("totalsText").textContent =
           (data.totals.blocked_requests || 0) + " blocked · " +
@@ -2507,7 +2513,7 @@ pub const ABOUT_HTML: &str = r##"<!doctype html>
 <body>
   <div class="wrap">
     <div>
-      <h1>Kestrel &times; Aegis <span id="verLabel">v0.6.1</span></h1>
+      <h1>Kestrel &times; Aegis <span id="verLabel">v0.6.3</span></h1>
       <p class="sub">Lightweight Rust privacy browser with Brave-grade adblock, fail-closed Tor/WireGuard routing, tab groups, bookmark folders, and FluxDL turbo downloads.</p>
     </div>
     <div class="card" id="updateCard" style="display:none;border-color:rgba(251,84,43,0.5);">

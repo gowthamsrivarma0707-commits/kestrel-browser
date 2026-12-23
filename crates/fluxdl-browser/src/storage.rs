@@ -43,14 +43,20 @@ pub struct Bookmark {
     pub created_at: DateTime<Utc>,
 }
 
-#[cfg(feature = "gui")]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TabGroupInfo {
     pub id: String,
     pub name: String,
     pub color: String,
     #[serde(default)]
     pub collapsed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SavedTabEntry {
+    pub url: String,
+    #[serde(default)]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,6 +258,10 @@ pub struct BrowserData {
     #[serde(default)]
     pub open_tabs: Vec<String>,
     #[serde(default)]
+    pub open_tab_entries: Vec<SavedTabEntry>,
+    #[serde(default)]
+    pub tab_groups: Vec<TabGroupInfo>,
+    #[serde(default)]
     pub pinned_tabs: Vec<String>,
     #[serde(default = "default_true")]
     pub clean_exit: bool,
@@ -271,6 +281,8 @@ impl Default for BrowserData {
             totals: PrivacyTotals::default(),
             profile: None,
             open_tabs: Vec::new(),
+            open_tab_entries: Vec::new(),
+            tab_groups: Vec::new(),
             pinned_tabs: Vec::new(),
             clean_exit: true,
             network: aegis_network::NetworkPolicy::default(),
@@ -1002,6 +1014,33 @@ mod tests {
         assert!((s.get_site_zoom("example.com") - 1.25).abs() < 0.01);
         s.set_site_zoom("example.com", 1.0);
         assert!(s.data.site_zoom.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persists_tab_groups_and_assignments() {
+        let dir = std::env::temp_dir().join(format!("fluxdl_store_grp_{}", Uuid::new_v4()));
+        let path = dir.join("browser_data.json");
+        let mut s = BrowserStore::load_or_create(path.clone());
+        s.data.tab_groups.push(TabGroupInfo {
+            id: "g1".to_string(),
+            name: "Work".to_string(),
+            color: "blue".to_string(),
+            collapsed: false,
+        });
+        s.data.open_tab_entries.push(SavedTabEntry {
+            url: "https://github.com".to_string(),
+            group_id: Some("g1".to_string()),
+        });
+        s.save().unwrap();
+
+        let reloaded = BrowserStore::load_or_create(path);
+        assert_eq!(reloaded.data.tab_groups.len(), 1);
+        assert_eq!(reloaded.data.tab_groups[0].name, "Work");
+        assert_eq!(
+            reloaded.data.open_tab_entries[0].group_id.as_deref(),
+            Some("g1")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

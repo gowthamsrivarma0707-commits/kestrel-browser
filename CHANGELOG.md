@@ -2,6 +2,19 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.6.3] - 2026-12-24
+### Fixed
+- **Tab-Switch Lag Fixed:**
+  - Stopped immediately sleeping background tabs on every tab switch (which caused WebView2 memory compress/decompress stutter). Auto-sleep now triggers after **10 minutes of idle time** (or immediately via the **Sleep** button).
+  - Eliminated redundant `set_bounds()` calls on hidden tabs during normal tab switches (now only called on resize, toolbar height change, or Split View toggle).
+  - Throttled adblock `SyncToolbar` refreshes to max **4/sec (250 ms)** so heavy ad-filled pages never flood the UI thread with COM + JSON serialization.
+  - Skipped COM `IsDocumentPlayingAudio()` calls on sleeping tabs and trimmed `render_internal_page()` payloads so each internal page only receives the data it actually needs (stopped dumping 2,000 history entries into `newtab`, `settings`, `downloads`, etc.).
+  - Omitted unchanged bookmarks array on routine `SyncToolbar` updates so the bookmarks bar doesn't thrash the DOM on every tab click.
+- **Tab Menu Z-Order Fix:** Shipped `raise_overlay(&overlay)` so right-click Tab Menu, Group Menu, and Quick Switcher always stay above tab WebViews, and auto-hide the overlay on tab switch / resize.
+- **Light Theme Contrast Fix:** Fixed hardcoded dark-mode button/hover colors in `toolbar.html`.
+- **Persistent Tab Groups:** Saved tab group metadata (name, color, collapsed state) and tab group assignments across restarts in `browser_data.json`.
+- **Dynamic Version Display:** Synced Settings & About version labels directly from `Cargo.toml` (`env!("CARGO_PKG_VERSION")`).
+
 ## [0.6.2] - 2026-12-23
 ### Added
 - **In-App Self-Updater:** `fluxdl://about` → *Check for updates* now shows an **Update now** button when a newer GitHub Release exists. It downloads the Windows release zip, verifies its SHA-256 against the release checksum, swaps the installed binaries in a detached helper process, and relaunches Kestrel automatically — no PowerShell prompts.
