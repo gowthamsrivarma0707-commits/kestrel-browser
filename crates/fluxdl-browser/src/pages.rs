@@ -18,19 +18,74 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
     min-height: 100vh; display: flex; align-items: center; justify-content: center;
-    color: var(--text); padding: 28px 16px;
-    background:
-      radial-gradient(circle at 20% 16%, rgba(249,115,22,0.18), transparent 36%),
-      radial-gradient(circle at 80% 78%, rgba(56,189,248,0.13), transparent 42%),
+    color: var(--text); padding: 28px 16px; position: relative; overflow-x: hidden;
+    background: #0b0b12;
+  }
+  #bgLayer {
+    position: fixed; inset: -24px; z-index: 0; pointer-events: none;
+    background-position: center; background-size: cover; background-repeat: no-repeat;
+    transition: background 260ms ease, filter 180ms ease;
+    background-image:
+      radial-gradient(circle at 20% 16%, rgba(249,115,22,0.22), transparent 38%),
+      radial-gradient(circle at 80% 78%, rgba(56,189,248,0.16), transparent 44%),
       linear-gradient(180deg, #0b0b12 0%, var(--bg) 100%);
   }
-  body::before {
-    content: ""; position: fixed; inset: 0; pointer-events: none;
+  #bgDim {
+    position: fixed; inset: 0; z-index: 1; pointer-events: none;
+    background: rgba(6, 7, 11, 0.35);
+    transition: background 180ms ease;
+  }
+  #bgDots {
+    content: ""; position: fixed; inset: 0; z-index: 2; pointer-events: none;
     background-image: radial-gradient(rgba(255,255,255,0.055) 1px, transparent 1px);
     background-size: 26px 26px;
     mask-image: radial-gradient(circle at center, black 35%, transparent 82%);
   }
-  .wrap { position: relative; width: min(760px, 94vw); text-align: center; }
+  .wrap { position: relative; z-index: 3; width: min(760px, 94vw); text-align: center; }
+  .customize-fab {
+    position: fixed; right: 18px; bottom: 18px; z-index: 20;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 8px 14px; border-radius: 999px; cursor: pointer;
+    background: rgba(20, 22, 30, 0.80); border: 1px solid rgba(255,255,255,0.16);
+    color: var(--text); font-size: 12.5px; font-weight: 600;
+    backdrop-filter: blur(14px);
+    transition: border-color 140ms ease, transform 120ms ease;
+  }
+  .customize-fab:hover { border-color: rgba(249,115,22,0.65); transform: translateY(-1px); }
+  .drawer {
+    position: fixed; right: 18px; bottom: 62px; z-index: 25;
+    width: min(340px, 92vw); padding: 16px; border-radius: 16px;
+    background: rgba(16, 18, 26, 0.94); border: 1px solid rgba(255,255,255,0.15);
+    backdrop-filter: blur(22px); box-shadow: 0 22px 60px rgba(0,0,0,0.55);
+    display: none; flex-direction: column; gap: 12px; text-align: left;
+  }
+  .drawer.open { display: flex; }
+  .drawer h3 { font-size: 14px; display: flex; justify-content: space-between; align-items: center; }
+  .drawer h3 button { background: transparent; border: none; color: var(--muted); font-size: 18px; cursor: pointer; }
+  .d-lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
+  .swatches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .swatch {
+    height: 40px; border-radius: 9px; cursor: pointer; position: relative;
+    border: 2px solid rgba(255,255,255,0.12); overflow: hidden;
+    display: flex; align-items: flex-end; justify-content: center; padding-bottom: 3px;
+    font-size: 10px; font-weight: 600; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,0.85);
+  }
+  .swatch.active { border-color: #fb542b; }
+  .d-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .d-input {
+    flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.14); background: #0c0e14;
+    color: var(--text); font-size: 12px; outline: none;
+  }
+  .d-btn {
+    padding: 7px 11px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.06); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .d-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .d-btn:hover { filter: brightness(1.1); }
+  .d-slider { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; color: #d1d5db; }
+  .d-slider input[type="range"] { flex: 1; accent-color: var(--accent); }
+  .d-chk { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #d1d5db; cursor: pointer; }
   .eyebrow {
     display: inline-flex; align-items: center; gap: 7px;
     padding: 5px 12px; border-radius: 999px; font-size: 12px; color: #fdba74;
@@ -95,6 +150,9 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
 </style>
 </head>
 <body>
+  <div id="bgLayer"></div>
+  <div id="bgDim"></div>
+  <div id="bgDots"></div>
   <div class="wrap">
     <div class="eyebrow" id="shieldBadge">&#128737; Shields Active &middot; Network Blocking &middot; HTTPS-First</div>
     <h1>Kestrel</h1>
@@ -103,13 +161,15 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
       <input id="q" placeholder="Search privately or paste URL / magnet: link..." autofocus autocomplete="off" />
       <button type="submit">Go</button>
     </form>
-    <div class="stats">
+    <div class="stats" id="statsSection">
       <div class="stat"><div class="num" style="color:#fb542b" id="statBlocked">0</div><div class="lbl">Ads &amp; Trackers Blocked</div></div>
       <div class="stat"><div class="num" style="color:#22c55e" id="statRules">0</div><div class="lbl">Active Filter Rules</div></div>
       <div class="stat"><div class="num" style="color:#38bdf8" id="statStripped">0</div><div class="lbl">Trackers Stripped &middot; <span id="statUpgraded">0</span> HTTPS</div></div>
     </div>
-    <div class="grid-title"><span>Quick Links</span><a id="manageBookmarks">Manage bookmarks</a></div>
-    <div class="shortcuts" id="shortcuts"></div>
+    <div id="linksSection">
+      <div class="grid-title"><span>Quick Links</span><a id="manageBookmarks">Manage bookmarks</a></div>
+      <div class="shortcuts" id="shortcuts"></div>
+    </div>
     <div class="links">
       <button id="openHistory">History</button>
       <button id="openBookmarks">Bookmarks</button>
@@ -120,8 +180,189 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
       <button id="openDownloads">FluxDL Downloads</button>
     </div>
   </div>
+
+  <button type="button" class="customize-fab" id="customizeBtn">&#127912; Customize</button>
+  <div class="drawer" id="customDrawer">
+    <h3><span>Customize New Tab</span><button type="button" id="closeDrawerBtn">&times;</button></h3>
+    <div>
+      <div class="d-lbl">Background Presets</div>
+      <div class="swatches" id="swatchGrid"></div>
+    </div>
+    <div>
+      <div class="d-lbl">Custom Image (Upload or HTTPS URL)</div>
+      <div class="d-row" style="margin-bottom:6px">
+        <button type="button" class="d-btn primary" id="uploadBgBtn">Upload Image</button>
+        <button type="button" class="d-btn" id="clearBgBtn">Reset</button>
+        <input type="file" id="bgFileInput" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none" />
+      </div>
+      <div class="d-row">
+        <input class="d-input" id="bgUrlInput" placeholder="https://example.com/wallpaper.jpg" />
+        <button type="button" class="d-btn" id="applyBgUrlBtn">Use</button>
+      </div>
+    </div>
+    <div class="d-slider">
+      <span>Dim</span>
+      <input type="range" id="bgDimSlider" min="0" max="85" value="45" />
+      <span id="bgDimVal">45%</span>
+    </div>
+    <div class="d-slider">
+      <span>Blur</span>
+      <input type="range" id="bgBlurSlider" min="0" max="16" value="0" />
+      <span id="bgBlurVal">0px</span>
+    </div>
+    <div class="d-row" style="justify-content:space-between">
+      <label class="d-chk"><input type="checkbox" id="showStatsChk" checked /> Show stats</label>
+      <label class="d-chk"><input type="checkbox" id="showLinksChk" checked /> Show shortcuts</label>
+    </div>
+  </div>
 <script>
   const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
+  const PRESETS = {
+    default: { label: "Kestrel", css: "radial-gradient(circle at 20% 16%, rgba(249,115,22,0.24), transparent 38%), radial-gradient(circle at 80% 78%, rgba(56,189,248,0.18), transparent 44%), linear-gradient(180deg, #0b0b12 0%, #08080c 100%)" },
+    aurora:  { label: "Aurora",  css: "radial-gradient(circle at 18% 22%, rgba(16,185,129,0.42), transparent 45%), radial-gradient(circle at 78% 18%, rgba(56,189,248,0.34), transparent 46%), radial-gradient(circle at 55% 86%, rgba(99,102,241,0.35), transparent 50%), linear-gradient(160deg, #06131a 0%, #090d1a 100%)" },
+    sunset:  { label: "Sunset",  css: "radial-gradient(circle at 22% 82%, rgba(251,146,60,0.48), transparent 48%), radial-gradient(circle at 74% 24%, rgba(244,63,94,0.36), transparent 48%), linear-gradient(165deg, #1b0f21 0%, #140c14 100%)" },
+    cosmos:  { label: "Cosmos",  css: "radial-gradient(circle at 28% 28%, rgba(168,85,247,0.42), transparent 44%), radial-gradient(circle at 82% 72%, rgba(59,130,246,0.36), transparent 46%), linear-gradient(180deg, #0a0618 0%, #05050b 100%)" },
+    forest:  { label: "Forest",  css: "radial-gradient(circle at 25% 20%, rgba(20,184,166,0.32), transparent 46%), radial-gradient(circle at 80% 80%, rgba(34,197,94,0.24), transparent 48%), linear-gradient(180deg, #071310 0%, #080c0b 100%)" },
+    minimal: { label: "Minimal", css: "linear-gradient(180deg, #101218 0%, #0a0b0f 100%)" }
+  };
+  let bgState = {
+    preset: "default", url: "", useUpload: false, uploadData: null,
+    dim: 45, blur: 0, showStats: true, showLinks: true
+  };
+
+  function applyBackground() {
+    const layer = document.getElementById("bgLayer");
+    const dimEl = document.getElementById("bgDim");
+    const dotsEl = document.getElementById("bgDots");
+    const hasCustomImg = (bgState.useUpload && bgState.uploadData) || (bgState.url && /^https:\/\//i.test(bgState.url));
+    if (hasCustomImg) {
+      const src = (bgState.useUpload && bgState.uploadData) ? bgState.uploadData : bgState.url;
+      layer.style.backgroundImage = 'url("' + src.replace(/"/g, '%22') + '")';
+      dotsEl.style.display = "none";
+      dimEl.style.background = "rgba(6, 7, 11, " + (bgState.dim / 100).toFixed(2) + ")";
+    } else {
+      const p = PRESETS[bgState.preset] || PRESETS.default;
+      layer.style.backgroundImage = p.css;
+      dotsEl.style.display = bgState.preset === "minimal" ? "none" : "block";
+      dimEl.style.background = "rgba(6, 7, 11, " + (Math.min(bgState.dim, 60) / 140).toFixed(2) + ")";
+    }
+    layer.style.filter = bgState.blur > 0 ? "blur(" + bgState.blur + "px)" : "none";
+    document.getElementById("bgDimSlider").value = String(bgState.dim);
+    document.getElementById("bgDimVal").textContent = bgState.dim + "%";
+    document.getElementById("bgBlurSlider").value = String(bgState.blur);
+    document.getElementById("bgBlurVal").textContent = bgState.blur + "px";
+    document.getElementById("statsSection").style.display = bgState.showStats ? "grid" : "none";
+    document.getElementById("linksSection").style.display = bgState.showLinks ? "block" : "none";
+    document.getElementById("showStatsChk").checked = bgState.showStats;
+    document.getElementById("showLinksChk").checked = bgState.showLinks;
+    renderSwatches();
+  }
+
+  function pushBg() {
+    send({
+      type: "save_newtab_bg",
+      preset: bgState.preset,
+      url: bgState.url || null,
+      dim: Number(bgState.dim),
+      blur: Number(bgState.blur),
+      show_stats: !!bgState.showStats,
+      show_links: !!bgState.showLinks
+    });
+  }
+
+  function renderSwatches() {
+    const grid = document.getElementById("swatchGrid");
+    grid.innerHTML = "";
+    Object.keys(PRESETS).forEach((key) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      const isAct = !bgState.useUpload && !bgState.url && bgState.preset === key;
+      b.className = "swatch" + (isAct ? " active" : "");
+      b.style.backgroundImage = PRESETS[key].css;
+      b.textContent = PRESETS[key].label;
+      b.onclick = () => {
+        bgState.preset = key;
+        bgState.url = "";
+        bgState.useUpload = false;
+        applyBackground();
+        send({ type: "clear_newtab_bg_upload", preset: key });
+      };
+      grid.appendChild(b);
+    });
+  }
+
+  document.getElementById("customizeBtn").onclick = () => {
+    document.getElementById("customDrawer").classList.toggle("open");
+  };
+  document.getElementById("closeDrawerBtn").onclick = () => {
+    document.getElementById("customDrawer").classList.remove("open");
+  };
+  document.getElementById("uploadBgBtn").onclick = () => document.getElementById("bgFileInput").click();
+  document.getElementById("bgFileInput").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    if (file.size > 12 * 1024 * 1024) {
+      alert("Please choose an image smaller than 12 MB.");
+      e.target.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      bgState.uploadData = dataUrl;
+      bgState.useUpload = true;
+      bgState.url = "";
+      applyBackground();
+      send({ type: "upload_newtab_bg", data_url: dataUrl });
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  });
+  document.getElementById("applyBgUrlBtn").onclick = () => {
+    const u = document.getElementById("bgUrlInput").value.trim();
+    if (!u) return;
+    if (!/^https:\/\//i.test(u)) {
+      alert("Please enter an https:// image URL.");
+      return;
+    }
+    bgState.url = u;
+    bgState.useUpload = false;
+    applyBackground();
+    pushBg();
+  };
+  document.getElementById("clearBgBtn").onclick = () => {
+    bgState.preset = "default";
+    bgState.url = "";
+    bgState.useUpload = false;
+    bgState.uploadData = null;
+    bgState.dim = 45;
+    bgState.blur = 0;
+    document.getElementById("bgUrlInput").value = "";
+    applyBackground();
+    send({ type: "clear_newtab_bg_upload", preset: "default" });
+  };
+  document.getElementById("bgDimSlider").addEventListener("input", (e) => {
+    bgState.dim = Number(e.target.value);
+    applyBackground();
+  });
+  document.getElementById("bgDimSlider").addEventListener("change", pushBg);
+  document.getElementById("bgBlurSlider").addEventListener("input", (e) => {
+    bgState.blur = Number(e.target.value);
+    applyBackground();
+  });
+  document.getElementById("bgBlurSlider").addEventListener("change", pushBg);
+  document.getElementById("showStatsChk").addEventListener("change", (e) => {
+    bgState.showStats = e.target.checked;
+    applyBackground();
+    pushBg();
+  });
+  document.getElementById("showLinksChk").addEventListener("change", (e) => {
+    bgState.showLinks = e.target.checked;
+    applyBackground();
+    pushBg();
+  });
+  applyBackground();
+
   document.getElementById("f").addEventListener("submit", (e) => {
     e.preventDefault();
     const v = document.getElementById("q").value.trim();
@@ -139,6 +380,23 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
 
   window.fluxdlPage = {
     render(data) {
+      if (data.settings) {
+        const s = data.settings;
+        bgState.preset = s.newtab_bg_preset || "default";
+        bgState.url = s.newtab_bg_url || "";
+        bgState.useUpload = !!s.newtab_bg_use_upload;
+        bgState.dim = typeof s.newtab_bg_dim === "number" ? s.newtab_bg_dim : 45;
+        bgState.blur = typeof s.newtab_bg_blur === "number" ? s.newtab_bg_blur : 0;
+        bgState.showStats = s.newtab_show_stats !== false;
+        bgState.showLinks = s.newtab_show_links !== false;
+        if ("newtabBgDataUrl" in data) {
+          bgState.uploadData = data.newtabBgDataUrl || null;
+        }
+        if (document.activeElement !== document.getElementById("bgUrlInput")) {
+          document.getElementById("bgUrlInput").value = bgState.url;
+        }
+        applyBackground();
+      }
       if (data.totals) {
         document.getElementById("statBlocked").textContent = String(data.totals.blocked_requests || 0);
         document.getElementById("statUpgraded").textContent = String(data.totals.upgraded_https || 0);
@@ -670,6 +928,13 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         </div>
         <div class="row">
           <div>
+            <div class="lbl">New Tab Wallpaper</div>
+            <div class="desc">Pick a preset, upload your own photo (PNG/JPG/WebP/GIF), or adjust blur &amp; dim using the Customize button on New Tab.</div>
+          </div>
+          <button class="btn primary" id="openNewTabCustomizeBtn">Open New Tab</button>
+        </div>
+        <div class="row">
+          <div>
             <div class="lbl">Browser Theme</div>
             <div class="desc">Applies live across the toolbar, tabs, and bookmarks bar.</div>
           </div>
@@ -1185,6 +1450,7 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
   document.getElementById("defaultBrowserBtn").onclick = () => send({ type: "open_default_browser_settings" });
   document.getElementById("checkUpdateBtn").onclick = () => send({ type: "check_updates" });
   document.getElementById("openDownloadsBtn").onclick = () => send({ type: "page_open_downloads" });
+  document.getElementById("openNewTabCustomizeBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://newtab" });
   document.getElementById("openLoginBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://login" });
 
   window.fluxdlPage = {

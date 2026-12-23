@@ -148,6 +148,28 @@ pub struct BrowserSettings {
     pub google_client_id: Option<String>,
     #[serde(default)]
     pub update_repo: Option<String>,
+    #[serde(default = "default_bg_preset")]
+    pub newtab_bg_preset: String,
+    #[serde(default)]
+    pub newtab_bg_url: Option<String>,
+    #[serde(default)]
+    pub newtab_bg_use_upload: bool,
+    #[serde(default = "default_bg_dim")]
+    pub newtab_bg_dim: u8,
+    #[serde(default)]
+    pub newtab_bg_blur: u8,
+    #[serde(default = "default_true")]
+    pub newtab_show_stats: bool,
+    #[serde(default = "default_true")]
+    pub newtab_show_links: bool,
+}
+
+fn default_bg_preset() -> String {
+    "default".to_string()
+}
+
+fn default_bg_dim() -> u8 {
+    45
 }
 
 fn default_true() -> bool {
@@ -191,6 +213,13 @@ impl Default for BrowserSettings {
             home_url: None,
             google_client_id: None,
             update_repo: None,
+            newtab_bg_preset: default_bg_preset(),
+            newtab_bg_url: None,
+            newtab_bg_use_upload: false,
+            newtab_bg_dim: default_bg_dim(),
+            newtab_bg_blur: 0,
+            newtab_show_stats: true,
+            newtab_show_links: true,
         }
     }
 }

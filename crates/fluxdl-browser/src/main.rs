@@ -443,6 +443,16 @@ mod gui {
         ToggleReaderMode,
         UpdateFilters,
         FiltersUpdated { rule_count: usize },
+        SaveNewTabBg {
+            preset: String,
+            url: Option<String>,
+            dim: u8,
+            blur: u8,
+            show_stats: bool,
+            show_links: bool,
+        },
+        UploadNewTabBg { data_url: String },
+        ClearNewTabBgUpload { preset: String },
         AddBookmark { url: String, title: String, folder: Option<String> },
         AddBookmarkFolder(String),
         RenameBookmarkFolder { old_name: String, new_name: String },
@@ -607,6 +617,17 @@ mod gui {
         OpenDefaultBrowserSettings,
         CheckUpdates,
         UpdateFilters,
+        SaveNewTabBg {
+            preset: String,
+            #[serde(default)]
+            url: Option<String>,
+            dim: u8,
+            blur: u8,
+            show_stats: bool,
+            show_links: bool,
+        },
+        UploadNewTabBg { data_url: String },
+        ClearNewTabBgUpload { preset: String },
         UpdateSettings {
             search_engine: SearchEngine,
             #[serde(default)]
@@ -829,6 +850,60 @@ mod gui {
         }
     }
 
+    fn newtab_bg_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        let dir = portable_data_dir().or_else(|| AppConfig::data_dir().ok())?;
+        Some((dir.join("custom_bg.bin"), dir.join("custom_bg.mime")))
+    }
+
+    fn save_newtab_bg_upload(data_url: &str) -> Result<()> {
+        let (bin_path, mime_path) =
+            newtab_bg_paths().ok_or_else(|| anyhow::anyhow!("no data directory"))?;
+        let (header, b64) = data_url
+            .split_once(";base64,")
+            .ok_or_else(|| anyhow::anyhow!("invalid image data URL"))?;
+        let mime = header
+            .strip_prefix("data:")
+            .ok_or_else(|| anyhow::anyhow!("missing data: prefix"))?
+            .to_ascii_lowercase();
+        if !matches!(
+            mime.as_str(),
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        ) {
+            anyhow::bail!("unsupported image type: {mime}");
+        }
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim())?;
+        if bytes.len() > 12 * 1024 * 1024 {
+            anyhow::bail!("image exceeds 12 MB limit");
+        }
+        if let Some(parent) = bin_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(bin_path, bytes)?;
+        std::fs::write(mime_path, mime)?;
+        Ok(())
+    }
+
+    fn load_newtab_bg_data_url() -> Option<String> {
+        let (bin_path, mime_path) = newtab_bg_paths()?;
+        let bytes = std::fs::read(bin_path).ok()?;
+        let mime = std::fs::read_to_string(mime_path).ok()?;
+        let mime = mime.trim();
+        if !matches!(mime, "image/png" | "image/jpeg" | "image/webp" | "image/gif") {
+            return None;
+        }
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Some(format!("data:{mime};base64,{b64}"))
+    }
+
+    fn clear_newtab_bg_upload_files() {
+        if let Some((bin_path, mime_path)) = newtab_bg_paths() {
+            let _ = std::fs::remove_file(bin_path);
+            let _ = std::fs::remove_file(mime_path);
+        }
+    }
+
     fn render_internal_page(
         tab: &Tab,
         store: &BrowserStore,
@@ -871,12 +946,18 @@ mod gui {
             } else {
                 (None, None, None, false, None, false, Vec::new())
             };
+        let newtab_bg_data = if url == INTERNAL_NEWTAB && store.data.settings.newtab_bg_use_upload {
+            load_newtab_bg_data_url()
+        } else {
+            None
+        };
         let payload = serde_json::json!({
             "bookmarks": store.data.bookmarks,
             "bookmarkFolders": store.data.bookmark_folders,
             "selectedBookmarkFolder": selected_bookmark_folder,
             "history": store.data.history,
             "settings": store.data.settings,
+            "newtabBgDataUrl": newtab_bg_data,
             "totals": store.data.totals,
             "disabledHosts": hosts,
             "globalEnabled": ctrl.global_enabled(),
@@ -1454,6 +1535,27 @@ mod gui {
                     PageMsg::OpenDefaultBrowserSettings => BrowserEvent::OpenDefaultBrowserSettings,
                     PageMsg::CheckUpdates => BrowserEvent::CheckUpdates,
                     PageMsg::UpdateFilters => BrowserEvent::UpdateFilters,
+                    PageMsg::SaveNewTabBg {
+                        preset,
+                        url,
+                        dim,
+                        blur,
+                        show_stats,
+                        show_links,
+                    } => BrowserEvent::SaveNewTabBg {
+                        preset,
+                        url,
+                        dim,
+                        blur,
+                        show_stats,
+                        show_links,
+                    },
+                    PageMsg::UploadNewTabBg { data_url } => {
+                        BrowserEvent::UploadNewTabBg { data_url }
+                    }
+                    PageMsg::ClearNewTabBgUpload { preset } => {
+                        BrowserEvent::ClearNewTabBgUpload { preset }
+                    }
                     PageMsg::UpdateSettings {
                         search_engine,
                         theme,
@@ -3173,6 +3275,73 @@ mod gui {
                                     let _ = tab.webview.evaluate_script(READER_MODE_JS);
                                 } else {
                                     toast = Some(("Open an article to use Reader Mode".to_string(), false));
+                                }
+                            }
+                        }
+                        BrowserEvent::SaveNewTabBg {
+                            preset,
+                            url,
+                            dim,
+                            blur,
+                            show_stats,
+                            show_links,
+                        } => {
+                            let clean_url = url
+                                .map(|u| u.trim().to_string())
+                                .filter(|u| u.starts_with("https://") || u.starts_with("HTTPS://"));
+                            {
+                                let mut s = store.borrow_mut();
+                                s.data.settings.newtab_bg_preset = preset;
+                                if clean_url.is_some() {
+                                    s.data.settings.newtab_bg_use_upload = false;
+                                }
+                                s.data.settings.newtab_bg_url = clean_url;
+                                s.data.settings.newtab_bg_dim = dim.min(85);
+                                s.data.settings.newtab_bg_blur = blur.min(16);
+                                s.data.settings.newtab_show_stats = show_stats;
+                                s.data.settings.newtab_show_links = show_links;
+                                let _ = s.save();
+                            }
+                            for t in &tabs {
+                                if t.url.borrow().as_str() == INTERNAL_NEWTAB {
+                                    render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
+                                }
+                            }
+                        }
+                        BrowserEvent::UploadNewTabBg { data_url } => {
+                            match save_newtab_bg_upload(&data_url) {
+                                Ok(()) => {
+                                    let mut s = store.borrow_mut();
+                                    s.data.settings.newtab_bg_use_upload = true;
+                                    s.data.settings.newtab_bg_url = None;
+                                    let _ = s.save();
+                                    drop(s);
+                                    for t in &tabs {
+                                        if t.url.borrow().as_str() == INTERNAL_NEWTAB {
+                                            render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
+                                        }
+                                    }
+                                    toast = Some(("Custom New Tab wallpaper saved".to_string(), false));
+                                }
+                                Err(e) => {
+                                    toast = Some((format!("Wallpaper upload failed: {e}"), true));
+                                }
+                            }
+                        }
+                        BrowserEvent::ClearNewTabBgUpload { preset } => {
+                            clear_newtab_bg_upload_files();
+                            {
+                                let mut s = store.borrow_mut();
+                                s.data.settings.newtab_bg_preset = preset;
+                                s.data.settings.newtab_bg_use_upload = false;
+                                s.data.settings.newtab_bg_url = None;
+                                s.data.settings.newtab_bg_dim = 45;
+                                s.data.settings.newtab_bg_blur = 0;
+                                let _ = s.save();
+                            }
+                            for t in &tabs {
+                                if t.url.borrow().as_str() == INTERNAL_NEWTAB {
+                                    render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                                 }
                             }
                         }
