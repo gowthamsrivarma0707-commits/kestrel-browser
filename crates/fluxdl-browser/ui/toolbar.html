@@ -5,17 +5,31 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Kestrel — Chrome</title>
 <style>
-  :root {
-    --frame: #111318;
-    --bar: #1a1d24;
-    --bm: #16181f;
-    --omnibox: #0e1015;
-    --border: rgba(255, 255, 255, 0.08);
-    --text: #f3f4f6;
-    --muted: #9ca3af;
-    --brave: #fb542b;
-    --brave-soft: rgba(251, 84, 43, 0.16);
-    --ok: #22c55e;
+  :root, body[data-theme="obsidian"] {
+    --frame: #111318; --bar: #1a1d24; --bm: #16181f; --omnibox: #0e1015;
+    --border: rgba(255, 255, 255, 0.08); --text: #f3f4f6; --muted: #9ca3af;
+    --brave: #fb542b; --brave-soft: rgba(251, 84, 43, 0.16); --ok: #22c55e;
+  }
+  body[data-theme="midnight"] {
+    --frame: #0b1220; --bar: #131c31; --bm: #0f172a; --omnibox: #080d18;
+    --brave: #38bdf8; --brave-soft: rgba(56, 189, 248, 0.18);
+  }
+  body[data-theme="emerald"] {
+    --frame: #091512; --bar: #10241e; --bm: #0c1b17; --omnibox: #06100d;
+    --brave: #10b981; --brave-soft: rgba(16, 185, 129, 0.18);
+  }
+  body[data-theme="crimson"] {
+    --frame: #160c10; --bar: #24131a; --bm: #1c0f15; --omnibox: #10080c;
+    --brave: #f43f5e; --brave-soft: rgba(244, 63, 94, 0.18);
+  }
+  body[data-theme="violet"] {
+    --frame: #110d1b; --bar: #1c152d; --bm: #161124; --omnibox: #0c0914;
+    --brave: #a855f7; --brave-soft: rgba(168, 85, 247, 0.20);
+  }
+  body[data-theme="light"] {
+    --frame: #e5e7eb; --bar: #f3f4f6; --bm: #ebedf0; --omnibox: #ffffff;
+    --border: rgba(0, 0, 0, 0.12); --text: #111827; --muted: #4b5563;
+    --brave: #ea580c; --brave-soft: rgba(234, 88, 12, 0.14); --ok: #16a34a;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
   body {
@@ -45,8 +59,23 @@
   }
   .tab.active::before {
     content: ""; position: absolute; left: 10px; right: 10px; top: 0; height: 2px;
-    border-radius: 0 0 2px 2px; background: linear-gradient(90deg, #fb542b, #ff8f3f);
+    border-radius: 0 0 2px 2px; background: var(--brave);
   }
+  .tab.pinned { flex: 0 0 40px; min-width: 40px; max-width: 40px; padding: 0; justify-content: center; }
+  .tab.pinned .tab-title, .tab.pinned .tab-close, .tab.pinned .ember-pill { display: none; }
+  .tab.sleeping { opacity: 0.65; }
+  .ember-pill {
+    font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 999px;
+    background: rgba(168,85,247,0.28); color: #e9d5ff; flex: 0 0 auto;
+  }
+  .sleep-btn {
+    display: inline-flex; align-items: center; gap: 4px; height: 26px;
+    padding: 0 8px; border-radius: 999px; flex: 0 0 auto;
+    border: 1px solid var(--border); background: transparent; color: var(--muted);
+    font-size: 10.5px; font-weight: 600; cursor: pointer;
+  }
+  .sleep-btn:hover { color: var(--text); border-color: rgba(255,255,255,0.24); }
+  .sleep-btn.on { color: #fde68a; border-color: rgba(251,191,36,0.45); background: rgba(251,191,36,0.12); }
   .tab.incognito .tab-dot {
     background: rgba(139, 92, 246, 0.28); color: #ddd6fe;
   }
@@ -232,6 +261,7 @@
     <button class="net-btn" id="netBtn" title="Aegis Network & Anonymity (Direct / Tor / WireGuard / Kill-Switch)">
       <span class="net-dot"></span><span id="netLabel">DIRECT</span>
     </button>
+    <button class="sleep-btn" id="sleepBtn" title="Put background tabs to sleep to save RAM">Sleep</button>
     <div class="sep"></div>
     <button class="icon-btn turbo" id="videoDlBtn" title="Fast Video Download (yt-dlp + aria2c)">
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
@@ -275,6 +305,7 @@
   document.getElementById("starBtn").onclick = () => send({ type: "toggle_bookmark" });
   document.getElementById("shieldsBtn").onclick = () => send({ type: "toggle_shields" });
   document.getElementById("netBtn").onclick = () => send({ type: "open_page", page: "fluxdl://network" });
+  document.getElementById("sleepBtn").onclick = () => send({ type: "sleep_tabs" });
   document.getElementById("videoDlBtn").onclick = () => send({ type: "download_video" });
   document.getElementById("downloadsBtn").onclick = () => send({ type: "downloads" });
   document.getElementById("historyBtn").onclick = () => send({ type: "open_page", page: "fluxdl://history" });
@@ -298,7 +329,9 @@
   });
 
   window.addEventListener("keydown", (e) => {
-    if (e.ctrlKey || e.metaKey) {
+    if (e.altKey && e.key.toLowerCase() === "p") {
+      e.preventDefault(); send({ type: "toggle_pin" });
+    } else if (e.ctrlKey || e.metaKey) {
       const k = e.key.toLowerCase();
       if (e.shiftKey && k === "t") { e.preventDefault(); send({ type: "reopen_tab" }); }
       else if (e.shiftKey && k === "n") { e.preventDefault(); send({ type: "new_incognito_tab" }); }
@@ -322,11 +355,16 @@
     strip.innerHTML = "";
     (tabs || []).forEach((t) => {
       const el = document.createElement("div");
-      el.className = "tab" + (t.id === activeId ? " active" : "") + (t.incognito ? " incognito" : "");
-      el.title = (t.incognito ? "[Private] " : "") + (t.title || t.url || "New Tab");
+      el.className = "tab"
+        + (t.id === activeId ? " active" : "")
+        + (t.incognito ? " incognito" : "")
+        + (t.pinned ? " pinned" : "")
+        + (t.sleeping ? " sleeping" : "");
+      el.title = (t.pinned ? "[Pinned] " : "") + (t.incognito ? "[Private] " : "") + (t.title || t.url || "New Tab");
       el.onclick = () => send({ type: "switch_tab", id: t.id });
+      el.oncontextmenu = (ev) => { ev.preventDefault(); send({ type: "toggle_pin_id", id: t.id }); };
       el.onauxclick = (ev) => {
-        if (ev.button === 1) { ev.preventDefault(); send({ type: "close_tab", id: t.id }); }
+        if (ev.button === 1 && !t.pinned) { ev.preventDefault(); send({ type: "close_tab", id: t.id }); }
       };
       const dot = document.createElement("span");
       dot.className = "tab-dot";
@@ -334,14 +372,20 @@
       const title = document.createElement("span");
       title.className = "tab-title";
       title.textContent = t.title || "New Tab";
+      el.appendChild(dot);
+      el.appendChild(title);
+      if (typeof t.emberMins === "number" && t.emberMins >= 0) {
+        const ep = document.createElement("span");
+        ep.className = "ember-pill";
+        ep.textContent = t.emberMins + "m";
+        el.appendChild(ep);
+      }
       const close = document.createElement("button");
       close.type = "button";
       close.className = "tab-close";
       close.textContent = "\u00D7";
       close.title = "Close tab (Ctrl+W)";
       close.onclick = (ev) => { ev.stopPropagation(); send({ type: "close_tab", id: t.id }); };
-      el.appendChild(dot);
-      el.appendChild(title);
       el.appendChild(close);
       strip.appendChild(el);
     });
@@ -446,6 +490,14 @@
             : state.netLabel === "VPN"
               ? " vpn"
               : "");
+      }
+      if (typeof state.theme === "string" && state.theme) {
+        document.body.setAttribute("data-theme", state.theme);
+      }
+      if (typeof state.sleepingCount === "number") {
+        const sb = document.getElementById("sleepBtn");
+        sb.classList.toggle("on", state.sleepingCount > 0);
+        sb.textContent = state.sleepingCount > 0 ? "Sleep (" + state.sleepingCount + ")" : "Sleep";
       }
       if (typeof state.showBookmarksBar === "boolean") {
         document.getElementById("bookmarksBar").classList.toggle("hidden", !state.showBookmarksBar);

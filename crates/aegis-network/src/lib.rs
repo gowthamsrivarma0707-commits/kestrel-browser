@@ -68,6 +68,62 @@ impl TorSecurityLevel {
     }
 }
 
+/// Encrypted DNS (DNS-over-HTTPS / DoH) providers supported natively by WebView2 / Chromium.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsProvider {
+    System,
+    Cloudflare,
+    Quad9,
+    AdGuard,
+    Google,
+    OpenDns,
+    CleanBrowsing,
+    Custom,
+}
+
+impl Default for DnsProvider {
+    fn default() -> Self {
+        Self::Cloudflare
+    }
+}
+
+impl DnsProvider {
+    pub fn template_url(self, custom: Option<&str>) -> Option<String> {
+        match self {
+            Self::System => None,
+            Self::Cloudflare => Some("https://cloudflare-dns.com/dns-query".to_string()),
+            Self::Quad9 => Some("https://dns.quad9.net/dns-query".to_string()),
+            Self::AdGuard => Some("https://dns.adguard-dns.com/dns-query".to_string()),
+            Self::Google => Some("https://dns.google/dns-query".to_string()),
+            Self::OpenDns => Some("https://doh.opendns.com/dns-query".to_string()),
+            Self::CleanBrowsing => {
+                Some("https://doh.cleanbrowsing.org/doh/security-filter/".to_string())
+            }
+            Self::Custom => custom
+                .map(str::trim)
+                .filter(|s| {
+                    s.starts_with("https://")
+                        && !s.chars().any(|c| c.is_whitespace() || c == '"')
+                })
+                .map(str::to_string),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System Default",
+            Self::Cloudflare => "Cloudflare (1.1.1.1)",
+            Self::Quad9 => "Quad9 (Security)",
+            Self::AdGuard => "AdGuard (Ad-blocking)",
+            Self::Google => "Google DNS",
+            Self::OpenDns => "OpenDNS",
+            Self::CleanBrowsing => "CleanBrowsing",
+            Self::Custom => "Custom DoH URL",
+        }
+    }
+}
+
 /// Runtime network policy persisted with browser settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkPolicy {
@@ -79,6 +135,10 @@ pub struct NetworkPolicy {
     pub kill_switch: bool,
     #[serde(default)]
     pub tor_level: TorSecurityLevel,
+    #[serde(default)]
+    pub dns_provider: DnsProvider,
+    #[serde(default)]
+    pub custom_doh_url: Option<String>,
     /// Local Tor SOCKS5 address (typically `127.0.0.1:9050` for tor.exe or `127.0.0.1:9150` for Tor Browser).
     #[serde(default = "default_tor_socks")]
     pub tor_socks_addr: String,
@@ -104,6 +164,8 @@ impl Default for NetworkPolicy {
             mode: RoutingMode::Direct,
             kill_switch: true,
             tor_level: TorSecurityLevel::Standard,
+            dns_provider: DnsProvider::Cloudflare,
+            custom_doh_url: None,
             tor_socks_addr: default_tor_socks(),
             wg_socks_addr: None,
             wg_endpoint_label: None,
@@ -468,5 +530,28 @@ AllowedIPs = 0.0.0.0/0, ::/0
         assert!(!serialized.contains("AAAA"));
 
         assert!(validate_wireguard_conf("[Interface]\nAddress = 10.0.0.2/32").is_err());
+    }
+
+    #[test]
+    fn resolves_doh_provider_templates() {
+        assert_eq!(DnsProvider::System.template_url(None), None);
+        assert_eq!(
+            DnsProvider::Cloudflare.template_url(None).as_deref(),
+            Some("https://cloudflare-dns.com/dns-query")
+        );
+        assert_eq!(
+            DnsProvider::Quad9.template_url(None).as_deref(),
+            Some("https://dns.quad9.net/dns-query")
+        );
+        assert_eq!(
+            DnsProvider::Custom.template_url(Some("http://insecure.test")).as_deref(),
+            None
+        );
+        assert_eq!(
+            DnsProvider::Custom
+                .template_url(Some("https://my-doh.example/dns-query"))
+                .as_deref(),
+            Some("https://my-doh.example/dns-query")
+        );
     }
 }

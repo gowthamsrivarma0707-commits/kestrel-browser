@@ -60,10 +60,46 @@ pub struct UserProfile {
     pub signed_in_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserTheme {
+    Obsidian,
+    Midnight,
+    Emerald,
+    Crimson,
+    Violet,
+    Light,
+}
+
+impl Default for BrowserTheme {
+    fn default() -> Self {
+        Self::Obsidian
+    }
+}
+
+impl BrowserTheme {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Obsidian => "obsidian",
+            Self::Midnight => "midnight",
+            Self::Emerald => "emerald",
+            Self::Crimson => "crimson",
+            Self::Violet => "violet",
+            Self::Light => "light",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserSettings {
     #[serde(default)]
     pub search_engine: SearchEngine,
+    #[serde(default)]
+    pub theme: BrowserTheme,
+    #[serde(default = "default_ember")]
+    pub ember_minutes: u32,
+    #[serde(default = "default_true")]
+    pub auto_sleep_tabs: bool,
     #[serde(default = "default_true")]
     pub intercept_downloads: bool,
     #[serde(default = "default_true")]
@@ -98,10 +134,17 @@ fn default_connections() -> usize {
     16
 }
 
+fn default_ember() -> u32 {
+    15
+}
+
 impl Default for BrowserSettings {
     fn default() -> Self {
         Self {
             search_engine: SearchEngine::Brave,
+            theme: BrowserTheme::Obsidian,
+            ember_minutes: 15,
+            auto_sleep_tabs: true,
             intercept_downloads: true,
             block_ads_globally: true,
             https_upgrade: true,
@@ -142,6 +185,8 @@ pub struct BrowserData {
     #[serde(default)]
     pub open_tabs: Vec<String>,
     #[serde(default)]
+    pub pinned_tabs: Vec<String>,
+    #[serde(default)]
     pub network: aegis_network::NetworkPolicy,
 }
 
@@ -155,6 +200,7 @@ impl Default for BrowserData {
             totals: PrivacyTotals::default(),
             profile: None,
             open_tabs: Vec::new(),
+            pinned_tabs: Vec::new(),
             network: aegis_network::NetworkPolicy::default(),
         }
     }
@@ -403,6 +449,70 @@ impl BrowserStore {
         let _ = self.save();
     }
 
+    #[cfg(any(feature = "gui", test))]
+    /// Exports bookmarks in standard Netscape HTML format (Chrome/Brave/Edge/Firefox compatible).
+    #[cfg(any(feature = "gui", test))]
+    pub fn export_bookmarks_html(&self) -> String {
+        let mut out = String::from(
+            "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n\
+             <!-- Exported by Kestrel Browser -->\n\
+             <META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n\
+             <TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n",
+        );
+        for b in &self.data.bookmarks {
+            let esc_url = escape_html(&b.url);
+            let esc_title = escape_html(&b.title);
+            let ts = b.created_at.timestamp();
+            out.push_str(&format!(
+                "    <DT><A HREF=\"{esc_url}\" ADD_DATE=\"{ts}\">{esc_title}</A>\n"
+            ));
+        }
+        out.push_str("</DL><p>\n");
+        out
+    }
+
+    /// Imports bookmarks from standard Netscape HTML `<A HREF="...">Title</A>` entries.
+    #[cfg(any(feature = "gui", test))]
+    pub fn import_bookmarks_html(&mut self, html: &str) -> usize {
+        let lower = html.to_ascii_lowercase();
+        let mut pos = 0usize;
+        let mut added = 0usize;
+        while let Some(href_rel) = lower[pos..].find("href=\"") {
+            let href_start = pos + href_rel + 6;
+            let Some(href_end_rel) = html[href_start..].find('"') else {
+                break;
+            };
+            let url = html[href_start..href_start + href_end_rel].trim().to_string();
+            let after_href = href_start + href_end_rel + 1;
+            let title = if let Some(gt_rel) = html[after_href..].find('>') {
+                let t_start = after_href + gt_rel + 1;
+                if let Some(close_rel) = lower[t_start..].find("</a>") {
+                    unescape_html(html[t_start..t_start + close_rel].trim())
+                } else {
+                    url.clone()
+                }
+            } else {
+                url.clone()
+            };
+            if (url.starts_with("http://") || url.starts_with("https://"))
+                && !self.is_bookmarked(&url)
+            {
+                self.data.bookmarks.push(Bookmark {
+                    id: Uuid::new_v4().to_string(),
+                    title: if title.is_empty() { url.clone() } else { title },
+                    url,
+                    created_at: Utc::now(),
+                });
+                added += 1;
+            }
+            pos = after_href;
+        }
+        if added > 0 {
+            let _ = self.save();
+        }
+        added
+    }
+
     #[cfg(feature = "gui")]
     pub fn save_network_policy(&mut self, policy: aegis_network::NetworkPolicy) {
         self.data.network = policy;
@@ -454,6 +564,22 @@ fn save_atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     std::fs::write(&tmp, body)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+#[cfg(any(feature = "gui", test))]
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(any(feature = "gui", test))]
+fn unescape_html(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
 }
 
 #[cfg(test)]
@@ -531,6 +657,25 @@ mod tests {
         let reloaded = BrowserStore::load_or_create(path);
         assert_eq!(reloaded.data.open_tabs.len(), 2);
         assert_eq!(reloaded.data.open_tabs[1], "https://rust-lang.org");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exports_and_imports_bookmarks_html() {
+        let dir = std::env::temp_dir().join(format!("fluxdl_store_bm_{}", Uuid::new_v4()));
+        let s1 = BrowserStore::load_or_create(dir.join("a.json"));
+        let html = s1.export_bookmarks_html();
+        assert!(html.contains("NETSCAPE-Bookmark-file-1"));
+        assert!(html.contains("https://github.com"));
+
+        let mut s2 = BrowserStore::load_or_create(dir.join("b.json"));
+        s2.data.bookmarks.clear();
+        let added = s2.import_bookmarks_html(
+            r#"<DT><A HREF="https://example.org/a">Example &amp; Docs</A>
+               <DT><A HREF="javascript:alert(1)">Bad</A>"#,
+        );
+        assert_eq!(added, 1);
+        assert_eq!(s2.data.bookmarks[0].title, "Example & Docs");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

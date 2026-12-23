@@ -1,4 +1,4 @@
-# Kestrel × Aegis Browser & FluxDL (v0.2.0)
+# Kestrel × Aegis Browser & FluxDL (v0.3.0)
 
 A fast, lightweight Rust privacy browser (**Kestrel**) combining **Brave-style Shields**, **Aegis anonymity/VPN routing** (Direct / Tor / BYO WireGuard / Tor+VPN with fail-closed kill-switch & `.onion` leak guard), and the **FluxDL** multi-protocol turbo download engine.
 
@@ -10,6 +10,7 @@ A fast, lightweight Rust privacy browser (**Kestrel**) combining **Brave-style S
   - **`.onion` leak guard** (blocks `.onion` outside Tor modes so DNS never leaks)
   - **First-party Tor circuit isolation** & **Tor Standard / Safer / Safest** presets
   - **BYO WireGuard `.conf` validator** (never stores or logs `PrivateKey` / `PresharedKey`)
+  - **Encrypted DNS (DoH)** provider presets (`System`, `Cloudflare`, `Quad9`, `AdGuard`, `Google`, `OpenDNS`, `CleanBrowsing`, `Custom`)
   - Reserved Cargo feature flags: `tor-arti` (`arti-client`) & `vpn-wireguard` (`boringtun`)
 - **`crates/aegis-proxy`** — Live Tokio loopback HTTP/1.x + HTTPS `CONNECT` proxy server
   - Bounded concurrency, header/connect timeouts, graceful shutdown, lock-free `ProxyStats`
@@ -17,8 +18,12 @@ A fast, lightweight Rust privacy browser (**Kestrel**) combining **Brave-style S
   - Injects `Sec-GPC: 1` & `DNT: 1`, scrubs hop-by-hop headers, blocks ads/trackers via `adblock-rust`, upgrades HTTP → HTTPS (`308`) with tracking-param stripping
 - **`crates/fluxdl-browser`** — Multi-tab desktop browser (`tao` + `wry` / WebView2 on Windows)
   - Multi-tab management with session restore & reopen closed tab (`Ctrl+Shift+T`)
-  - Private / Incognito tabs (`Ctrl+Shift+N`) with isolated storage & zero history logging
-  - Brave-style Shields badge, **`DIRECT` / `TOR` / `VPN` / `TOR+VPN`** routing pill, **`fluxdl://network`** control center, live Bookmarks Bar, Reader Mode (`📖`), Find in Page (`Ctrl+F`), and address-bar autocomplete
+  - **Tab Sleeping** (`Sleep` button + `MemoryUsageLevel::Low`/`Normal` + auto-sleep setting) to free RAM on background tabs
+  - **Ember Private Tabs** (`Ctrl+Shift+N`) with isolated storage, zero history logging, and configurable self-destruct timer (`5m`/`15m`/`30m`/`60m`)
+  - **Pinned Tabs** (`Alt+P` or right-click tab), protected from `Ctrl+W` and restored across restarts
+  - **6 Live Themes** (`Obsidian`, `Midnight`, `Emerald`, `Crimson`, `Violet`, `Light`) + **Encrypted DNS (DoH)** in `fluxdl://settings`
+  - **Netscape HTML Bookmark Export/Import** in `fluxdl://bookmarks` (Chrome/Brave/Edge/Firefox compatible)
+  - Brave-style Shields badge, **`DIRECT` / `TOR` / `VPN` / `TOR+VPN`** routing pill, **`fluxdl://network`** control center, **`fluxdl://downloads`** live queue, live Bookmarks Bar, Reader Mode (`📖`), Find in Page (`Ctrl+F`), and address-bar autocomplete
   - Every tab routes through the live `aegis-proxy` loopback server (`with_proxy_config`) + WebView2 network-level ad/tracker blocking (`ICoreWebView2::add_WebResourceRequested`)
   - Persistent local profile, bookmarks, history, and settings (`browser_data.json`)
   - Account page (`fluxdl://login`) supporting Google OAuth 2.0 + PKCE (Desktop App Client ID) and local profiles
@@ -43,7 +48,8 @@ A fast, lightweight Rust privacy browser (**Kestrel**) combining **Brave-style S
 | `Ctrl+T` | New tab |
 | `Ctrl+Shift+N` | New private (incognito) tab |
 | `Ctrl+Shift+T` | Reopen closed tab |
-| `Ctrl+W` | Close active tab |
+| `Ctrl+W` | Close active tab (skipped on pinned tabs) |
+| `Alt+P` | Pin / unpin active tab |
 | `Ctrl+Tab` | Next tab |
 | `Ctrl+L` | Focus address bar (with bookmark/history autocomplete) |
 | `Ctrl+F` | Find in page |

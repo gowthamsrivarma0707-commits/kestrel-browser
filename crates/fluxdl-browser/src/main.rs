@@ -150,10 +150,10 @@ mod gui {
         is_internal_page, BrowserAction, INTERNAL_BOOKMARKS, INTERNAL_DOWNLOADS, INTERNAL_HISTORY,
         INTERNAL_LOGIN, INTERNAL_NETWORK, INTERNAL_NEWTAB, INTERNAL_SETTINGS,
     };
-    use crate::storage::{SearchEngine, UserProfile};
+    use crate::storage::{BrowserTheme, SearchEngine, UserProfile};
     use aegis_network::{
-        validate_wireguard_conf, NetworkController, NetworkPolicy, RoutingMode, TorSecurityLevel,
-        TransportHealth,
+        validate_wireguard_conf, DnsProvider, NetworkController, NetworkPolicy, RoutingMode,
+        TorSecurityLevel, TransportHealth,
     };
     use aegis_proxy::{start_proxy, ProxyConfig, ProxyHandle, TransportRouter};
     use chrono::Utc;
@@ -163,7 +163,7 @@ mod gui {
     use std::net::{SocketAddr, TcpStream};
     use std::rc::Rc;
     use std::sync::{Arc, Mutex, OnceLock};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use tao::{
         dpi::{LogicalPosition, LogicalSize},
         event::{Event, WindowEvent},
@@ -370,6 +370,10 @@ mod gui {
         CloseTab(u64),
         CloseActiveTab,
         NextTab,
+        TogglePinActive,
+        TogglePin(u64),
+        SleepBackgroundTabs,
+        TickEmber,
         Back,
         Forward,
         Reload,
@@ -386,6 +390,8 @@ mod gui {
         FiltersUpdated { rule_count: usize },
         AddBookmark { url: String, title: String },
         RemoveBookmark(String),
+        ExportBookmarks,
+        ImportBookmarks(String),
         RemoveHistory(String),
         ClearHistory,
         ResetAllowlist,
@@ -393,6 +399,9 @@ mod gui {
         ResetSettings,
         UpdateSettings {
             search_engine: SearchEngine,
+            theme: BrowserTheme,
+            ember_minutes: u32,
+            auto_sleep_tabs: bool,
             block_ads_globally: bool,
             https_upgrade: bool,
             strip_trackers: bool,
@@ -414,6 +423,8 @@ mod gui {
             mode: RoutingMode,
             kill_switch: bool,
             tor_level: TorSecurityLevel,
+            dns_provider: Option<DnsProvider>,
+            custom_doh_url: Option<String>,
             tor_socks_addr: String,
             wg_socks_addr: String,
         },
@@ -448,6 +459,9 @@ mod gui {
         CloseTab { id: u64 },
         CloseActiveTab,
         NextTab,
+        TogglePin,
+        TogglePinId { id: u64 },
+        SleepTabs,
         Find,
         Suggest { query: String },
         Downloads,
@@ -466,6 +480,8 @@ mod gui {
         PageOpenDownloads,
         AddBookmark { url: String, title: String },
         RemoveBookmark { id: String },
+        ExportBookmarks,
+        ImportBookmarks { html: String },
         RemoveHistory { url: String },
         ClearHistory,
         ResetAllowlist,
@@ -474,6 +490,12 @@ mod gui {
         UpdateFilters,
         UpdateSettings {
             search_engine: SearchEngine,
+            #[serde(default)]
+            theme: BrowserTheme,
+            #[serde(default = "default_ember_mins")]
+            ember_minutes: u32,
+            #[serde(default = "default_true_flag")]
+            auto_sleep_tabs: bool,
             block_ads_globally: bool,
             #[serde(default = "default_true_flag")]
             https_upgrade: bool,
@@ -504,6 +526,10 @@ mod gui {
             mode: RoutingMode,
             kill_switch: bool,
             tor_level: TorSecurityLevel,
+            #[serde(default)]
+            dns_provider: Option<DnsProvider>,
+            #[serde(default)]
+            custom_doh_url: Option<String>,
             tor_socks_addr: String,
             #[serde(default)]
             wg_socks_addr: String,
@@ -527,6 +553,27 @@ mod gui {
         title: String,
         last_redirect: Rc<RefCell<Option<String>>>,
         incognito: bool,
+        pinned: bool,
+        sleeping: bool,
+        ember_expires_at: Option<Instant>,
+    }
+
+    fn default_ember_mins() -> u32 {
+        15
+    }
+
+    fn set_tab_sleep(tab: &mut Tab, sleep: bool) {
+        tab.sleeping = sleep;
+        #[cfg(target_os = "windows")]
+        {
+            use wry::{MemoryUsageLevel, WebViewExtWindows};
+            let level = if sleep {
+                MemoryUsageLevel::Low
+            } else {
+                MemoryUsageLevel::Normal
+            };
+            let _ = tab.webview.set_memory_usage_level(level);
+        }
     }
 
     fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -656,17 +703,25 @@ mod gui {
             || active_url.starts_with("http://127.0.0.1");
         let bookmarked = !is_internal_page(&active_url) && store.is_bookmarked(&active_url);
 
+        let now = Instant::now();
         let tab_list: Vec<serde_json::Value> = tabs
             .iter()
             .map(|t| {
+                let ember_mins = t
+                    .ember_expires_at
+                    .map(|exp| exp.saturating_duration_since(now).as_secs().div_ceil(60));
                 serde_json::json!({
                     "id": t.id,
                     "title": t.title,
                     "url": *t.url.borrow(),
                     "incognito": t.incognito,
+                    "pinned": t.pinned,
+                    "sleeping": t.sleeping,
+                    "emberMins": ember_mins,
                 })
             })
             .collect();
+        let sleeping_count = tabs.iter().filter(|t| t.sleeping).count();
 
         let (net_label, kill_tripped) = if let Some(aegis) = AEGIS.get() {
             if let Ok(nc) = aegis.net_ctrl.try_read() {
@@ -689,6 +744,8 @@ mod gui {
             "bookmarked": bookmarked,
             "incognito": active.map(|t| t.incognito).unwrap_or(false),
             "profile": store.data.profile,
+            "theme": store.data.settings.theme.key(),
+            "sleepingCount": sleeping_count,
             "showBookmarksBar": store.data.settings.show_bookmarks_bar,
             "netLabel": net_label,
             "killSwitchTripped": kill_tripped,
@@ -1006,6 +1063,7 @@ mod gui {
         initial_input: Option<String>,
         visible: bool,
         incognito: bool,
+        pinned: bool,
     ) -> Result<Tab> {
         let scale = window.scale_factor();
         let logical = window.inner_size().to_logical::<f64>(scale);
@@ -1054,6 +1112,27 @@ mod gui {
         } else {
             base_builder
         };
+        #[cfg(target_os = "windows")]
+        let base_builder = {
+            use wry::WebViewBuilderExtWindows;
+            let mut args =
+                String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection");
+            if let Some(aegis) = AEGIS.get() {
+                args.push_str(&format!(" --proxy-server=http://127.0.0.1:{}", aegis.handle.port()));
+                if let Ok(nc) = aegis.net_ctrl.try_read() {
+                    if let Some(tpl) = nc
+                        .policy
+                        .dns_provider
+                        .template_url(nc.policy.custom_doh_url.as_deref())
+                    {
+                        args.push_str(&format!(
+                            " --dns-over-https-mode=secure --dns-over-https-templates={tpl}"
+                        ));
+                    }
+                }
+            }
+            base_builder.with_additional_browser_args(&args)
+        };
         let builder = base_builder
             .with_bounds(bounds)
             .with_visible(visible)
@@ -1099,6 +1178,8 @@ mod gui {
                     PageMsg::PageOpenDownloads => BrowserEvent::OpenDownloads,
                     PageMsg::AddBookmark { url, title } => BrowserEvent::AddBookmark { url, title },
                     PageMsg::RemoveBookmark { id } => BrowserEvent::RemoveBookmark(id),
+                    PageMsg::ExportBookmarks => BrowserEvent::ExportBookmarks,
+                    PageMsg::ImportBookmarks { html } => BrowserEvent::ImportBookmarks(html),
                     PageMsg::RemoveHistory { url } => BrowserEvent::RemoveHistory(url),
                     PageMsg::ClearHistory => BrowserEvent::ClearHistory,
                     PageMsg::ResetAllowlist => BrowserEvent::ResetAllowlist,
@@ -1107,6 +1188,9 @@ mod gui {
                     PageMsg::UpdateFilters => BrowserEvent::UpdateFilters,
                     PageMsg::UpdateSettings {
                         search_engine,
+                        theme,
+                        ember_minutes,
+                        auto_sleep_tabs,
                         block_ads_globally,
                         https_upgrade,
                         strip_trackers,
@@ -1121,6 +1205,9 @@ mod gui {
                         google_client_id,
                     } => BrowserEvent::UpdateSettings {
                         search_engine,
+                        theme,
+                        ember_minutes,
+                        auto_sleep_tabs,
                         block_ads_globally,
                         https_upgrade,
                         strip_trackers,
@@ -1145,12 +1232,16 @@ mod gui {
                         mode,
                         kill_switch,
                         tor_level,
+                        dns_provider,
+                        custom_doh_url,
                         tor_socks_addr,
                         wg_socks_addr,
                     } => BrowserEvent::UpdateNetwork {
                         mode,
                         kill_switch,
                         tor_level,
+                        dns_provider,
+                        custom_doh_url,
                         tor_socks_addr,
                         wg_socks_addr,
                     },
@@ -1336,6 +1427,17 @@ mod gui {
             proxy.clone(),
         );
 
+        let ember_expires_at = if incognito {
+            let mins = store.borrow().data.settings.ember_minutes;
+            if mins > 0 {
+                Some(Instant::now() + Duration::from_secs(u64::from(mins) * 60))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let tab = Tab {
             id,
             webview,
@@ -1344,6 +1446,9 @@ mod gui {
             title: initial_title,
             last_redirect,
             incognito,
+            pinned,
+            sleeping: false,
+            ember_expires_at,
         };
         if is_internal_page(&tab.url.borrow()) {
             render_internal_page(&tab, &store.borrow(), &ctrl.borrow());
@@ -1476,6 +1581,9 @@ mod gui {
                         ToolbarMsg::CloseTab { id } => BrowserEvent::CloseTab(id),
                         ToolbarMsg::CloseActiveTab => BrowserEvent::CloseActiveTab,
                         ToolbarMsg::NextTab => BrowserEvent::NextTab,
+                        ToolbarMsg::TogglePin => BrowserEvent::TogglePinActive,
+                        ToolbarMsg::TogglePinId { id } => BrowserEvent::TogglePin(id),
+                        ToolbarMsg::SleepTabs => BrowserEvent::SleepBackgroundTabs,
                         ToolbarMsg::Find => BrowserEvent::FindInPage,
                         ToolbarMsg::Suggest { query } => BrowserEvent::Suggest(query),
                         ToolbarMsg::Downloads => BrowserEvent::OpenDownloads,
@@ -1499,7 +1607,7 @@ mod gui {
         let save_session = |tabs: &[Tab], store: &Rc<RefCell<BrowserStore>>| {
             let urls: Vec<String> = tabs
                 .iter()
-                .filter(|t| !t.incognito)
+                .filter(|t| !t.incognito && !t.pinned)
                 .map(|t| t.url.borrow().clone())
                 .filter(|u| {
                     u.starts_with("http://")
@@ -1508,12 +1616,49 @@ mod gui {
                 })
                 .take(20)
                 .collect();
-            store.borrow_mut().set_open_tabs(urls);
+            let pinned: Vec<String> = tabs
+                .iter()
+                .filter(|t| !t.incognito && t.pinned)
+                .map(|t| t.url.borrow().clone())
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                .take(10)
+                .collect();
+            let mut s = store.borrow_mut();
+            s.data.open_tabs = urls;
+            s.data.pinned_tabs = pinned;
+            let _ = s.save();
         };
 
         let mut next_id: u64 = 1;
         let mut tabs: Vec<Tab> = Vec::new();
         let mut closed_tabs: Vec<String> = Vec::new();
+        let pinned_urls: Vec<String> = store
+            .borrow()
+            .data
+            .pinned_tabs
+            .iter()
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .take(10)
+            .cloned()
+            .collect();
+        for u in pinned_urls {
+            if let Ok(t) = create_tab(
+                next_id,
+                &window,
+                &mut web_context,
+                &ctrl,
+                &store,
+                daemon_port,
+                &proxy,
+                Some(u),
+                false,
+                false,
+                true,
+            ) {
+                next_id += 1;
+                tabs.push(t);
+            }
+        }
         let saved_urls: Vec<String> = if store.borrow().data.settings.restore_session {
             store
                 .borrow()
@@ -1528,7 +1673,7 @@ mod gui {
             Vec::new()
         };
 
-        if saved_urls.is_empty() {
+        if saved_urls.is_empty() && tabs.is_empty() {
             let first_tab = create_tab(
                 next_id,
                 &window,
@@ -1540,11 +1685,12 @@ mod gui {
                 None,
                 true,
                 false,
+                false,
             )?;
             next_id += 1;
             tabs.push(first_tab);
         } else {
-            let last_idx = saved_urls.len() - 1;
+            let last_idx = saved_urls.len().saturating_sub(1);
             for (idx, u) in saved_urls.into_iter().enumerate() {
                 if let Ok(t) = create_tab(
                     next_id,
@@ -1556,6 +1702,7 @@ mod gui {
                     &proxy,
                     Some(u),
                     idx == last_idx,
+                    false,
                     false,
                 ) {
                     next_id += 1;
@@ -1574,12 +1721,26 @@ mod gui {
                     None,
                     true,
                     false,
+                    false,
                 )?;
                 next_id += 1;
                 tabs.push(first_tab);
+            } else if let Some(last) = tabs.last() {
+                let _ = last.webview.set_visible(true);
             }
         }
         let mut active_id = tabs.last().map(|t| t.id).unwrap_or(1);
+
+        // Background ticker for Ember private tab auto-destruct countdowns.
+        {
+            let proxy_tick = proxy.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(15));
+                if proxy_tick.send_event(BrowserEvent::TickEmber).is_err() {
+                    break;
+                }
+            });
+        }
         sync_toolbar(
             &toolbar,
             &window,
@@ -1603,13 +1764,19 @@ mod gui {
             let _ = proxy.send_event(BrowserEvent::UpdateFilters);
         }
 
-        let activate_tab = |tabs: &mut [Tab], active_id: &mut u64, target_id: u64| {
+        let activate_tab = |tabs: &mut [Tab], active_id: &mut u64, target_id: u64, auto_sleep: bool| {
             if !tabs.iter().any(|t| t.id == target_id) {
                 return;
             }
             *active_id = target_id;
-            for t in tabs.iter() {
-                let _ = t.webview.set_visible(t.id == target_id);
+            for t in tabs.iter_mut() {
+                let is_active = t.id == target_id;
+                let _ = t.webview.set_visible(is_active);
+                if is_active {
+                    set_tab_sleep(t, false);
+                } else if auto_sleep {
+                    set_tab_sleep(t, true);
+                }
             }
             if let Some(t) = tabs.iter().find(|t| t.id == target_id) {
                 let _ = t.webview.focus();
@@ -1655,11 +1822,16 @@ mod gui {
                                 initial,
                                 true,
                                 false,
+                                false,
                             ) {
                                 let new_id = next_id;
                                 next_id += 1;
-                                for t in &tabs {
+                                let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                                for t in &mut tabs {
                                     let _ = t.webview.set_visible(false);
+                                    if auto_sleep {
+                                        set_tab_sleep(t, true);
+                                    }
                                 }
                                 tabs.push(tab);
                                 active_id = new_id;
@@ -1678,15 +1850,28 @@ mod gui {
                                 initial,
                                 true,
                                 true,
+                                false,
                             ) {
                                 let new_id = next_id;
                                 next_id += 1;
-                                for t in &tabs {
+                                let mins = store.borrow().data.settings.ember_minutes;
+                                let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                                for t in &mut tabs {
                                     let _ = t.webview.set_visible(false);
+                                    if auto_sleep {
+                                        set_tab_sleep(t, true);
+                                    }
                                 }
                                 tabs.push(tab);
                                 active_id = new_id;
-                                toast = Some(("Private tab opened (no history saved)".to_string(), false));
+                                toast = Some((
+                                    if mins > 0 {
+                                        format!("Ember private tab opened (auto-closes in {mins}m)")
+                                    } else {
+                                        "Private tab opened (no history saved)".to_string()
+                                    },
+                                    false,
+                                ));
                             }
                         }
                         BrowserEvent::ReopenClosedTab => {
@@ -1701,6 +1886,7 @@ mod gui {
                                     &proxy,
                                     Some(last_url),
                                     true,
+                                    false,
                                     false,
                                 ) {
                                     let new_id = next_id;
@@ -1717,7 +1903,8 @@ mod gui {
                             }
                         }
                         BrowserEvent::SwitchTab(id) => {
-                            activate_tab(&mut tabs, &mut active_id, id);
+                            let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                            activate_tab(&mut tabs, &mut active_id, id, auto_sleep);
                             if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
                                 render_internal_page(tab, &store.borrow(), &ctrl.borrow());
                             }
@@ -1727,21 +1914,56 @@ mod gui {
                                 if let Some(pos) = tabs.iter().position(|t| t.id == active_id) {
                                     let next_pos = (pos + 1) % tabs.len();
                                     let next_tid = tabs[next_pos].id;
-                                    activate_tab(&mut tabs, &mut active_id, next_tid);
+                                    let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                                    activate_tab(&mut tabs, &mut active_id, next_tid, auto_sleep);
                                 }
                             }
                         }
-                        BrowserEvent::CloseTab(id) => {
-                            if let Some(pos) = tabs.iter().position(|t| t.id == id) {
-                                let removed = tabs.remove(pos);
-                                if !removed.incognito {
-                                    let u = removed.url.borrow().clone();
-                                    if u.starts_with("http://") || u.starts_with("https://") {
-                                        closed_tabs.push(u);
-                                        if closed_tabs.len() > 25 {
-                                            closed_tabs.remove(0);
-                                        }
-                                    }
+                        BrowserEvent::TogglePinActive => {
+                            if let Some(tab) = tabs.iter_mut().find(|t| t.id == active_id) {
+                                tab.pinned = !tab.pinned;
+                                toast = Some((
+                                    if tab.pinned { "Tab pinned" } else { "Tab unpinned" }.to_string(),
+                                    false,
+                                ));
+                                save_session(&tabs, &store);
+                            }
+                        }
+                        BrowserEvent::TogglePin(id) => {
+                            if let Some(tab) = tabs.iter_mut().find(|t| t.id == id) {
+                                tab.pinned = !tab.pinned;
+                                save_session(&tabs, &store);
+                            }
+                        }
+                        BrowserEvent::SleepBackgroundTabs => {
+                            let mut count = 0usize;
+                            for t in &mut tabs {
+                                if t.id != active_id {
+                                    set_tab_sleep(t, true);
+                                    count += 1;
+                                }
+                            }
+                            toast = Some((
+                                if count > 0 {
+                                    format!("Put {count} background tab(s) to sleep")
+                                } else {
+                                    "No background tabs to sleep".to_string()
+                                },
+                                false,
+                            ));
+                        }
+                        BrowserEvent::TickEmber => {
+                            let now = Instant::now();
+                            let expired: Vec<u64> = tabs
+                                .iter()
+                                .filter(|t| {
+                                    t.ember_expires_at.map(|exp| now >= exp).unwrap_or(false)
+                                })
+                                .map(|t| t.id)
+                                .collect();
+                            if !expired.is_empty() {
+                                for eid in &expired {
+                                    tabs.retain(|t| t.id != *eid);
                                 }
                                 if tabs.is_empty() {
                                     if let Ok(tab) = create_tab(
@@ -1755,17 +1977,64 @@ mod gui {
                                         None,
                                         true,
                                         false,
+                                        false,
                                     ) {
                                         active_id = next_id;
                                         next_id += 1;
                                         tabs.push(tab);
                                     }
-                                } else if active_id == id {
-                                    let fallback_idx = pos.min(tabs.len() - 1);
-                                    let next_tid = tabs[fallback_idx].id;
-                                    activate_tab(&mut tabs, &mut active_id, next_tid);
+                                } else if expired.contains(&active_id) {
+                                    let fallback = tabs[0].id;
+                                    let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                                    activate_tab(&mut tabs, &mut active_id, fallback, auto_sleep);
                                 }
-                                save_session(&tabs, &store);
+                                toast = Some((
+                                    format!("{} Ember tab(s) burned & cleared", expired.len()),
+                                    false,
+                                ));
+                            }
+                        }
+                        BrowserEvent::CloseTab(id) => {
+                            if let Some(pos) = tabs.iter().position(|t| t.id == id) {
+                                if tabs[pos].pinned {
+                                    toast = Some(("Unpin tab first (Alt+P or right-click)".to_string(), false));
+                                } else {
+                                    let removed = tabs.remove(pos);
+                                    if !removed.incognito {
+                                        let u = removed.url.borrow().clone();
+                                        if u.starts_with("http://") || u.starts_with("https://") {
+                                            closed_tabs.push(u);
+                                            if closed_tabs.len() > 25 {
+                                                closed_tabs.remove(0);
+                                            }
+                                        }
+                                    }
+                                    if tabs.is_empty() {
+                                        if let Ok(tab) = create_tab(
+                                            next_id,
+                                            &window,
+                                            &mut web_context,
+                                            &ctrl,
+                                            &store,
+                                            daemon_port,
+                                            &proxy,
+                                            None,
+                                            true,
+                                            false,
+                                            false,
+                                        ) {
+                                            active_id = next_id;
+                                            next_id += 1;
+                                            tabs.push(tab);
+                                        }
+                                    } else if active_id == id {
+                                        let fallback_idx = pos.min(tabs.len() - 1);
+                                        let next_tid = tabs[fallback_idx].id;
+                                        let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                                        activate_tab(&mut tabs, &mut active_id, next_tid, auto_sleep);
+                                    }
+                                    save_session(&tabs, &store);
+                                }
                             }
                         }
                         BrowserEvent::CloseActiveTab => {
@@ -1823,7 +2092,8 @@ mod gui {
                                 .find(|t| t.url.borrow().as_str() == INTERNAL_DOWNLOADS)
                             {
                                 let eid = existing.id;
-                                activate_tab(&mut tabs, &mut active_id, eid);
+                                let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                                activate_tab(&mut tabs, &mut active_id, eid, auto_sleep);
                             } else if let Ok(tab) = create_tab(
                                 next_id,
                                 &window,
@@ -1834,6 +2104,7 @@ mod gui {
                                 &proxy,
                                 Some(INTERNAL_DOWNLOADS.to_string()),
                                 true,
+                                false,
                                 false,
                             ) {
                                 let new_id = next_id;
@@ -2020,6 +2291,39 @@ mod gui {
                                 render_internal_page(t, &store.borrow(), &ctrl.borrow());
                             }
                         }
+                        BrowserEvent::ExportBookmarks => {
+                            let html = store.borrow().export_bookmarks_html();
+                            let target_dir = AppConfig::load_or_create()
+                                .map(|c| c.download_dir)
+                                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+                            let out_path = target_dir.join("kestrel-bookmarks.html");
+                            let _ = std::fs::create_dir_all(&target_dir);
+                            match std::fs::write(&out_path, html) {
+                                Ok(()) => {
+                                    #[cfg(windows)]
+                                    let _ = std::process::Command::new("explorer")
+                                        .arg(format!("/select,{}", out_path.display()))
+                                        .spawn();
+                                    toast = Some((
+                                        format!("Exported to {}", out_path.display()),
+                                        false,
+                                    ));
+                                }
+                                Err(e) => {
+                                    toast = Some((format!("Export failed: {e}"), true));
+                                }
+                            }
+                        }
+                        BrowserEvent::ImportBookmarks(html) => {
+                            let added = store.borrow_mut().import_bookmarks_html(&html);
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                            toast = Some((
+                                format!("Imported {added} new bookmark(s)"),
+                                false,
+                            ));
+                        }
                         BrowserEvent::RemoveHistory(url) => {
                             store.borrow_mut().remove_history(&url);
                             for t in &tabs {
@@ -2107,6 +2411,9 @@ mod gui {
                         }
                         BrowserEvent::UpdateSettings {
                             search_engine,
+                            theme,
+                            ember_minutes,
+                            auto_sleep_tabs,
                             block_ads_globally,
                             https_upgrade,
                             strip_trackers,
@@ -2124,6 +2431,9 @@ mod gui {
                             {
                                 let mut s = store.borrow_mut();
                                 s.data.settings.search_engine = search_engine;
+                                s.data.settings.theme = theme;
+                                s.data.settings.ember_minutes = ember_minutes;
+                                s.data.settings.auto_sleep_tabs = auto_sleep_tabs;
                                 s.data.settings.block_ads_globally = block_ads_globally;
                                 s.data.settings.https_upgrade = https_upgrade;
                                 s.data.settings.strip_trackers = strip_trackers;
@@ -2239,6 +2549,8 @@ mod gui {
                             mode,
                             kill_switch,
                             tor_level,
+                            dns_provider,
+                            custom_doh_url,
                             tor_socks_addr,
                             wg_socks_addr,
                         } => {
@@ -2250,6 +2562,13 @@ mod gui {
                             next_policy.mode = mode;
                             next_policy.kill_switch = kill_switch;
                             next_policy.tor_level = tor_level;
+                            if let Some(dp) = dns_provider {
+                                next_policy.dns_provider = dp;
+                            }
+                            if let Some(cu) = custom_doh_url {
+                                let t = cu.trim().to_string();
+                                next_policy.custom_doh_url = if t.is_empty() { None } else { Some(t) };
+                            }
                             next_policy.tor_socks_addr = tor_socks_addr.trim().to_string();
                             next_policy.wg_socks_addr = wg_opt;
                             store.borrow_mut().save_network_policy(next_policy.clone());

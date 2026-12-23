@@ -208,10 +208,26 @@ pub const BOOKMARKS_HTML: &str = r##"<!doctype html>
       <input id="urlInput" placeholder="https://example.com" required />
       <button type="submit">Add Bookmark</button>
     </form>
+    <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;align-items:center">
+      <button type="button" id="exportBtn" style="background:rgba(255,255,255,0.06);color:#f3f4f6">Export HTML</button>
+      <button type="button" id="importBtn" style="background:rgba(255,255,255,0.06);color:#f3f4f6">Import HTML</button>
+      <input type="file" id="importFile" accept=".html,.htm" style="display:none" />
+      <span id="bmStatus" style="font-size:12px;color:#86efac"></span>
+    </div>
     <div class="list" id="list"></div>
   </div>
 <script>
   const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
+  document.getElementById("exportBtn").onclick = () => send({ type: "export_bookmarks" });
+  document.getElementById("importBtn").onclick = () => document.getElementById("importFile").click();
+  document.getElementById("importFile").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => send({ type: "import_bookmarks", html: String(reader.result || "") });
+    reader.readAsText(file);
+    e.target.value = "";
+  });
   document.getElementById("addForm").addEventListener("submit", (e) => {
     e.preventDefault();
     const url = document.getElementById("urlInput").value.trim();
@@ -531,6 +547,40 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         </div>
         <div class="row">
           <div>
+            <div class="lbl">Browser Theme</div>
+            <div class="desc">Applies live across the toolbar, tabs, and bookmarks bar.</div>
+          </div>
+          <select id="themeSelect">
+            <option value="obsidian">Obsidian (Kestrel Orange)</option>
+            <option value="midnight">Midnight Blue</option>
+            <option value="emerald">Emerald</option>
+            <option value="crimson">Crimson</option>
+            <option value="violet">Violet</option>
+            <option value="light">Soft Light</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Ember Private Tab Timer</div>
+            <div class="desc">Automatically close &amp; clear private tabs after inactivity.</div>
+          </div>
+          <select id="emberMinutes">
+            <option value="0">Off</option>
+            <option value="5">5 minutes</option>
+            <option value="15">15 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="60">60 minutes</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Auto-Sleep Background Tabs</div>
+            <div class="desc">Drop inactive tabs to low WebView2 memory level automatically to save RAM.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="autoSleepTabs" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
             <div class="lbl">Show Bookmarks Bar</div>
             <div class="desc">Display saved quick-access bookmarks right below the address bar.</div>
           </div>
@@ -635,6 +685,29 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
             <option value="safer">Safer</option>
             <option value="safest">Safest</option>
           </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Encrypted DNS (DoH)</div>
+            <div class="desc">Native Chromium DNS-over-HTTPS (takes full effect on restart).</div>
+          </div>
+          <select id="dnsProvider">
+            <option value="cloudflare">Cloudflare (1.1.1.1)</option>
+            <option value="quad9">Quad9 (Security)</option>
+            <option value="ad_guard">AdGuard (Ad-blocking)</option>
+            <option value="google">Google DNS</option>
+            <option value="open_dns">OpenDNS</option>
+            <option value="clean_browsing">CleanBrowsing</option>
+            <option value="custom">Custom DoH URL</option>
+            <option value="system">System Default</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Custom DoH Template URL</div>
+            <div class="desc">Used only when Encrypted DNS is set to Custom.</div>
+          </div>
+          <input type="text" id="customDohUrl" placeholder="https://dns.example/dns-query" />
         </div>
         <div class="row">
           <div>
@@ -835,6 +908,9 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
       send({
         type: "update_settings",
         search_engine: document.getElementById("searchEngine").value,
+        theme: document.getElementById("themeSelect").value,
+        ember_minutes: Number(document.getElementById("emberMinutes").value) || 0,
+        auto_sleep_tabs: document.getElementById("autoSleepTabs").checked,
         block_ads_globally: document.getElementById("blockAdsGlobally").checked,
         https_upgrade: document.getElementById("httpsUpgrade").checked,
         strip_trackers: document.getElementById("stripTrackers").checked,
@@ -859,6 +935,8 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
       mode: document.getElementById("routingMode").value,
       kill_switch: document.getElementById("killSwitch").checked,
       tor_level: document.getElementById("torLevel").value,
+      dns_provider: document.getElementById("dnsProvider").value,
+      custom_doh_url: document.getElementById("customDohUrl").value.trim(),
       tor_socks_addr: document.getElementById("torSocks").value.trim() || "127.0.0.1:9050",
       wg_socks_addr: document.getElementById("wgSocks").value.trim()
     });
@@ -866,7 +944,8 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
   }
 
   [
-    "searchEngine","showBookmarksBar","restoreSession","homeUrl",
+    "searchEngine","themeSelect","emberMinutes","autoSleepTabs",
+    "showBookmarksBar","restoreSession","homeUrl",
     "blockAdsGlobally","httpsUpgrade","stripTrackers","fingerprintFarbling",
     "sendPrivacyHeaders","clearHistoryOnExit",
     "interceptDownloads","downloadConnections","googleClientId"
@@ -874,7 +953,7 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
     document.getElementById(id).addEventListener("change", saveSettings);
   });
 
-  ["routingMode","killSwitch","torLevel","torSocks","wgSocks"].forEach((id) => {
+  ["routingMode","killSwitch","torLevel","dnsProvider","customDohUrl","torSocks","wgSocks"].forEach((id) => {
     document.getElementById(id).addEventListener("change", saveNetwork);
   });
 
@@ -896,6 +975,9 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
       if (data.settings) {
         const s = data.settings;
         document.getElementById("searchEngine").value = s.search_engine || "brave";
+        document.getElementById("themeSelect").value = s.theme || "obsidian";
+        document.getElementById("emberMinutes").value = String(s.ember_minutes ?? 15);
+        document.getElementById("autoSleepTabs").checked = s.auto_sleep_tabs !== false;
         document.getElementById("showBookmarksBar").checked = s.show_bookmarks_bar !== false;
         document.getElementById("restoreSession").checked = s.restore_session !== false;
         if (document.activeElement !== document.getElementById("homeUrl")) {
@@ -917,6 +999,10 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         document.getElementById("routingMode").value = data.network.mode || "direct";
         document.getElementById("killSwitch").checked = data.network.kill_switch !== false;
         document.getElementById("torLevel").value = data.network.tor_level || "standard";
+        document.getElementById("dnsProvider").value = data.network.dns_provider || "cloudflare";
+        if (document.activeElement !== document.getElementById("customDohUrl")) {
+          document.getElementById("customDohUrl").value = data.network.custom_doh_url || "";
+        }
         if (document.activeElement !== document.getElementById("torSocks")) {
           document.getElementById("torSocks").value = data.network.tor_socks_addr || "127.0.0.1:9050";
         }
