@@ -2,6 +2,14 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.6.1] - 2026-12-23
+### Fixed
+- **Windows Smart App Control / unknown publisher:** Both Windows executables now embed VERSIONINFO (company, product, description, version) and support SHA-256 Authenticode signing with RFC3161 timestamping via `scripts/sign-windows.ps1` and the release workflow. Installer clears `Zone.Identifier` and reports Smart App Control status with actionable steps.
+- **Incognito / Ember private tabs:** Disabled WebView2 extension loading on InPrivate controllers (which caused tab creation to fail silently) and surfaced creation errors in a toast.
+
+### Changed
+- About update checker now reports the real running version and defaults to the official repository, so updates surface correctly.
+
 ## [0.6.0] - 2026-12-23
 ### Added
 - **Chrome / Edge Extensions (`fluxdl://extensions`):** Real Chromium MV3/MV2 extension support powered by WebView2 (`with_browser_extensions_enabled`, `ICoreWebView2Profile7::{AddBrowserExtension, GetBrowserExtensions}`, `ICoreWebView2BrowserExtension::{Enable, Remove}`), toolbar puzzle-piece button, Load Unpacked folder installer (validates `manifest.json` & copies into `<data_dir>/extensions/` for auto-load on startup), live Enable/Disable/Remove controls, Open Extensions Folder, and Chrome Web Store / Edge Add-ons browser links.

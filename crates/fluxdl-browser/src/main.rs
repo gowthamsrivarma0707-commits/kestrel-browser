@@ -3561,7 +3561,7 @@ mod gui {
                                     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return; };
                                     let res = rt.block_on(async {
                                         let client = reqwest::Client::builder()
-                                            .user_agent("Kestrel-Browser/0.4.0")
+                                            .user_agent(concat!("Kestrel-Browser/", env!("CARGO_PKG_VERSION")))
                                             .timeout(Duration::from_secs(6))
                                             .build()?;
                                         client.get(&url).send().await?.json::<serde_json::Value>().await
@@ -3569,8 +3569,14 @@ mod gui {
                                     match res {
                                         Ok(v) => {
                                             let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("none");
+                                            let current = concat!("v", env!("CARGO_PKG_VERSION"));
+                                            let text = if tag.trim_start_matches('v') != env!("CARGO_PKG_VERSION") {
+                                                format!("Update available: {tag} (current: {current}) — re-run the installer to update")
+                                            } else {
+                                                format!("Up to date ({current})")
+                                            };
                                             let _ = proxy_u.send_event(BrowserEvent::Toast {
-                                                text: format!("Latest release: {tag} (current: v0.4.0)"),
+                                                text,
                                                 warn: false,
                                             });
                                         }

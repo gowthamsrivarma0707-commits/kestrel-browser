@@ -212,7 +212,7 @@ impl Default for BrowserSettings {
             custom_search_template: None,
             home_url: None,
             google_client_id: None,
-            update_repo: None,
+            update_repo: Some("gowthamsrivarma0707-commits/kestrel-browser".to_string()),
             newtab_bg_preset: default_bg_preset(),
             newtab_bg_url: None,
             newtab_bg_use_upload: false,
