@@ -2,6 +2,13 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.6.5] - 2026-12-24
+### Added
+- **Live RAM Meter (Madify-style Fire Meter):** Real-time memory pill on the toolbar showing Kestrel's working set in MB (green/amber/red thresholds); click it to immediately sleep background tabs.
+- **Clean `⋮` Overflow Menu:** Decluttered the toolbar by moving secondary actions (*New Ember Private Tab*, *Quick Switcher*, *Split View*, *Sleep Background Tabs*, *Always on Top*, *History*, *Bookmarks*, *Leak Check*, *Burn All*) into the floating `overlay.html` menu.
+- **12 Live Themes:** Added `Nord`, `Sunset`, `Ocean`, `Rose`, `Forest`, and `Solarized` alongside the existing 6 themes (`Obsidian`, `Midnight`, `Emerald`, `Crimson`, `Violet`, `Light`).
+- **Warning Cleanup:** Silenced the 3 unused `auto_sleep` variable warnings in `main.rs`.
+
 ## [0.6.4] - 2026-12-24
 ### Security
 - **Restricted daemon CORS & config rotation (`fluxdl-daemon`):** Removed wildcard `Access-Control-Allow-Origin: *`, restricted CORS to exact `http://127.0.0.1` / `http://localhost` origins, enforced loopback `Host` validation + `Cache-Control: no-store` on `GET /`, and prevented `PATCH /api/config` from rotating `auth_token` or `port`.

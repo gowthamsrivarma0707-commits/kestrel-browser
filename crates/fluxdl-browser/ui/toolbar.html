@@ -26,13 +26,37 @@
     --frame: #110d1b; --bar: #1c152d; --bm: #161124; --omnibox: #0c0914;
     --brave: #a855f7; --brave-soft: rgba(168, 85, 247, 0.20);
   }
+  body[data-theme="nord"] {
+    --frame: #242933; --bar: #2e3440; --bm: #282e38; --omnibox: #1f242d;
+    --brave: #88c0d0; --brave-soft: rgba(136, 192, 208, 0.20);
+  }
+  body[data-theme="sunset"] {
+    --frame: #1a1017; --bar: #271620; --bm: #20121b; --omnibox: #130b10;
+    --brave: #f97316; --brave-soft: rgba(249, 115, 22, 0.22);
+  }
+  body[data-theme="ocean"] {
+    --frame: #07161e; --bar: #0c2330; --bm: #091c26; --omnibox: #051016;
+    --brave: #06b6d4; --brave-soft: rgba(6, 182, 212, 0.20);
+  }
+  body[data-theme="rose"] {
+    --frame: #1b1116; --bar: #281921; --bm: #22151c; --omnibox: #140c10;
+    --brave: #f472b6; --brave-soft: rgba(244, 114, 182, 0.20);
+  }
+  body[data-theme="forest"] {
+    --frame: #0f1612; --bar: #17221b; --bm: #131c16; --omnibox: #0b100d;
+    --brave: #4ade80; --brave-soft: rgba(74, 222, 128, 0.18);
+  }
+  body[data-theme="solarized"] {
+    --frame: #00212b; --bar: #002b36; --bm: #00252f; --omnibox: #001a22;
+    --brave: #b58900; --brave-soft: rgba(181, 137, 0, 0.22);
+  }
   body[data-theme="light"] {
     --frame: #e5e7eb; --bar: #f3f4f6; --bm: #ebedf0; --omnibox: #ffffff;
     --border: rgba(0, 0, 0, 0.12); --text: #111827; --muted: #4b5563;
     --brave: #ea580c; --brave-soft: rgba(234, 88, 12, 0.14); --ok: #16a34a;
     --btn-fg: #374151; --hover-bg: rgba(0, 0, 0, 0.07);
   }
-  :root, body[data-theme="obsidian"], body[data-theme="midnight"], body[data-theme="emerald"], body[data-theme="crimson"], body[data-theme="violet"] {
+  :root, body[data-theme="obsidian"], body[data-theme="midnight"], body[data-theme="emerald"], body[data-theme="crimson"], body[data-theme="violet"], body[data-theme="nord"], body[data-theme="sunset"], body[data-theme="ocean"], body[data-theme="rose"], body[data-theme="forest"], body[data-theme="solarized"] {
     --btn-fg: #d1d5db; --hover-bg: rgba(255, 255, 255, 0.09);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
@@ -107,6 +131,16 @@
   }
   .sleep-btn:hover { color: var(--text); border-color: rgba(255,255,255,0.24); }
   .sleep-btn.on { color: #fde68a; border-color: rgba(251,191,36,0.45); background: rgba(251,191,36,0.12); }
+  .ram-btn {
+    display: inline-flex; align-items: center; gap: 5px; height: 26px;
+    padding: 0 9px; border-radius: 999px; flex: 0 0 auto;
+    border: 1px solid var(--border); background: var(--hover-bg); color: #86efac;
+    font-size: 10.5px; font-weight: 700; cursor: pointer; font-variant-numeric: tabular-nums;
+  }
+  .ram-btn:hover { filter: brightness(1.14); }
+  .ram-btn.warn { color: #fde68a; border-color: rgba(251,191,36,0.45); background: rgba(251,191,36,0.12); }
+  .ram-btn.hot { color: #fecaca; border-color: rgba(239,68,68,0.55); background: rgba(239,68,68,0.18); }
+  .ram-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .tab.incognito .tab-dot {
     background: rgba(139, 92, 246, 0.28); color: #ddd6fe;
   }
@@ -293,22 +327,12 @@
     <button class="net-btn" id="netBtn" title="Aegis Network & Anonymity (Direct / Tor / WireGuard / Kill-Switch)">
       <span class="net-dot"></span><span id="netLabel">DIRECT</span>
     </button>
-    <button class="sleep-btn" id="sleepBtn" title="Put background tabs to sleep to save RAM">Sleep</button>
+    <button class="ram-btn" id="ramBtn" title="Live RAM usage — click to sleep background tabs">
+      <span class="ram-dot"></span><span id="ramLabel">-- MB</span>
+    </button>
     <div class="sep"></div>
     <button class="icon-btn turbo" id="videoDlBtn" title="Fast Video Download (yt-dlp + aria2c)">
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
-    </button>
-    <button class="icon-btn" id="switcherBtn" title="Quick Switcher (Ctrl+Shift+A)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-    </button>
-    <button class="icon-btn" id="splitBtn" title="Split View (Alt+S)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
-    </button>
-    <button class="icon-btn" id="pinWinBtn" title="Always on Top">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 1 1 0 0 0 0-2H8a1 1 0 0 0 0 2 1 1 0 0 1 1 1z"/></svg>
-    </button>
-    <button class="icon-btn burn" id="burnBtn" title="Burn All (Panic wipe history, cookies &amp; non-pinned tabs)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>
     </button>
     <button class="icon-btn" id="downloadsBtn" title="FluxDL Downloads (Ctrl+J)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -316,17 +340,14 @@
     <button class="icon-btn" id="extBtn" title="Chrome Extensions (fluxdl://extensions)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg>
     </button>
-    <button class="icon-btn" id="historyBtn" title="History (Ctrl+H)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
-    </button>
-    <button class="icon-btn" id="incognitoBtn" title="New Private Tab (Ctrl+Shift+N)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h18"/><path d="M5 11l2-6h10l2 6"/><circle cx="8.5" cy="16" r="2.5"/><circle cx="15.5" cy="16" r="2.5"/><path d="M11 16h2"/></svg>
-    </button>
     <button class="icon-btn" id="settingsBtn" title="Settings">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.4 1.11H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
     </button>
     <button class="account-btn" id="accountBtn" title="Sign in / Account">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+    </button>
+    <button class="icon-btn" id="moreBtn" title="More tools (Private tab, Split View, Quick Switcher, Burn All...)">
+      <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="19" r="1.9"/></svg>
     </button>
   </div>
   <div class="bm-bar" id="bookmarksBar"></div>
@@ -351,24 +372,16 @@
   document.getElementById("readerBtn").onclick = () => send({ type: "toggle_reader" });
   document.getElementById("starBtn").onclick = () => send({ type: "toggle_bookmark" });
   document.getElementById("shieldsBtn").onclick = () => send({ type: "toggle_shields" });
-  document.getElementById("netBtn").onclick = () => send({ type: "open_page", page: "fluxdl://network" });
-  document.getElementById("sleepBtn").onclick = () => send({ type: "sleep_tabs" });
-  document.getElementById("videoDlBtn").onclick = () => send({ type: "download_video" });
-  document.getElementById("zoomPill").onclick = () => send({ type: "zoom_reset" });
-  document.getElementById("switcherBtn").onclick = () => send({ type: "open_switcher" });
-  document.getElementById("splitBtn").onclick = () => send({ type: "toggle_split" });
-  document.getElementById("pinWinBtn").onclick = () => send({ type: "toggle_always_on_top" });
-  document.getElementById("burnBtn").onclick = () => {
-    if (confirm("Burn All: wipe history, cookies, and close all non-pinned tabs?")) {
-      send({ type: "burn_all" });
-    }
-  };
-  document.getElementById("downloadsBtn").onclick = () => send({ type: "downloads" });
-  document.getElementById("extBtn").onclick = () => send({ type: "open_page", page: "fluxdl://extensions" });
-  document.getElementById("historyBtn").onclick = () => send({ type: "open_page", page: "fluxdl://history" });
-  document.getElementById("incognitoBtn").onclick = () => send({ type: "new_incognito_tab" });
-  document.getElementById("settingsBtn").onclick = () => send({ type: "open_page", page: "fluxdl://settings" });
-  document.getElementById("accountBtn").onclick = () => send({ type: "open_page", page: "fluxdl://login" });
+  const bindIf = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+  bindIf("netBtn", () => send({ type: "open_page", page: "fluxdl://network" }));
+  bindIf("ramBtn", () => send({ type: "sleep_tabs" }));
+  bindIf("videoDlBtn", () => send({ type: "download_video" }));
+  bindIf("zoomPill", () => send({ type: "zoom_reset" }));
+  bindIf("downloadsBtn", () => send({ type: "downloads" }));
+  bindIf("extBtn", () => send({ type: "open_page", page: "fluxdl://extensions" }));
+  bindIf("settingsBtn", () => send({ type: "open_page", page: "fluxdl://settings" }));
+  bindIf("accountBtn", () => send({ type: "open_page", page: "fluxdl://login" }));
+  bindIf("moreBtn", () => send({ type: "open_more_menu" }));
 
   let suggestTimer = null;
   input.addEventListener("input", () => {
@@ -568,10 +581,21 @@
         zp.textContent = state.zoomPct + "%";
       }
       if (typeof state.alwaysOnTop === "boolean") {
-        document.getElementById("pinWinBtn").classList.toggle("on", state.alwaysOnTop);
+        const pw = document.getElementById("pinWinBtn");
+        if (pw) pw.classList.toggle("on", state.alwaysOnTop);
       }
       if (typeof state.splitActive === "boolean") {
-        document.getElementById("splitBtn").classList.toggle("on", state.splitActive);
+        const sp = document.getElementById("splitBtn");
+        if (sp) sp.classList.toggle("on", state.splitActive);
+      }
+      if (typeof state.ramMb === "number" && state.ramMb > 0) {
+        const rb = document.getElementById("ramBtn");
+        const rl = document.getElementById("ramLabel");
+        if (rb && rl) {
+          rl.textContent = state.ramMb + " MB";
+          rb.className = "ram-btn" + (state.ramMb >= 700 ? " hot" : state.ramMb >= 350 ? " warn" : "");
+          rb.title = "Process RAM: " + state.ramMb + " MB" + (state.sleepingCount ? " · " + state.sleepingCount + " sleeping" : "") + " — click to sleep background tabs";
+        }
       }
       if (typeof state.url === "string" && document.activeElement !== input) {
         input.value = state.url === "fluxdl://newtab" ? "" : state.url;
@@ -629,8 +653,10 @@
       }
       if (typeof state.sleepingCount === "number") {
         const sb = document.getElementById("sleepBtn");
-        sb.classList.toggle("on", state.sleepingCount > 0);
-        sb.textContent = state.sleepingCount > 0 ? "Sleep (" + state.sleepingCount + ")" : "Sleep";
+        if (sb) {
+          sb.classList.toggle("on", state.sleepingCount > 0);
+          sb.textContent = state.sleepingCount > 0 ? "Sleep (" + state.sleepingCount + ")" : "Sleep";
+        }
       }
       if (typeof state.showBookmarksBar === "boolean") {
         document.getElementById("bookmarksBar").classList.toggle("hidden", !state.showBookmarksBar);

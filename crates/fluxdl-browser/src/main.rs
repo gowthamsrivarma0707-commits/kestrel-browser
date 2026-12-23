@@ -437,6 +437,7 @@ mod gui {
         CloseOtherTabs(u64),
         OpenTabMenu { id: u64, x: f64 },
         OpenGroupMenu { group_id: String, x: f64 },
+        OpenMoreMenu,
         OverlayClose,
         GroupCreateAndAdd { tab_id: u64, name: String, color: String },
         TabAddToGroup { tab_id: u64, group_id: String },
@@ -581,6 +582,7 @@ mod gui {
         ToggleMuteId { id: u64 },
         OpenTabMenu { id: u64, x: f64 },
         OpenGroupMenu { group_id: String, x: f64 },
+        OpenMoreMenu,
         GroupToggleCollapse { group_id: String },
         OpenSwitcher,
         ToggleSplit,
@@ -622,6 +624,12 @@ mod gui {
         CloseTab { id: u64 },
         SwitchTab { id: u64 },
         Navigate { url: String },
+        NewIncognitoTab,
+        OpenSwitcher,
+        ToggleSplit,
+        SleepTabs,
+        ToggleAlwaysOnTop,
+        BurnAll,
     }
 
     #[derive(Debug, Deserialize)]
@@ -1323,6 +1331,59 @@ mod gui {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    fn current_ram_mb() -> u64 {
+        #[repr(C)]
+        struct ProcessMemoryCounters {
+            cb: u32,
+            page_fault_count: u32,
+            peak_working_set_size: usize,
+            working_set_size: usize,
+            quota_peak_paged_pool_usage: usize,
+            quota_paged_pool_usage: usize,
+            quota_peak_non_paged_pool_usage: usize,
+            quota_non_paged_pool_usage: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+        }
+        #[link(name = "psapi")]
+        unsafe extern "system" {
+            fn GetProcessMemoryInfo(
+                process: isize,
+                ppsmemcounters: *mut ProcessMemoryCounters,
+                cb: u32,
+            ) -> i32;
+        }
+        unsafe {
+            let mut pmc = std::mem::zeroed::<ProcessMemoryCounters>();
+            pmc.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+            if GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) != 0 {
+                (pmc.working_set_size as u64) / (1024 * 1024)
+            } else {
+                0
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn current_ram_mb() -> u64 {
+        let Ok(s) = std::fs::read_to_string("/proc/self/status") else {
+            return 0;
+        };
+        for line in s.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                if let Some(kb) = rest.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()) {
+                    return kb / 1024;
+                }
+            }
+        }
+        0
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn sync_toolbar(
         toolbar: &WebView,
@@ -1410,6 +1471,7 @@ mod gui {
             "profile": store.data.profile,
             "theme": store.data.settings.theme.key(),
             "sleepingCount": sleeping_count,
+            "ramMb": current_ram_mb(),
             "zoomPct": active_zoom_pct,
             "alwaysOnTop": always_on_top,
             "splitActive": split_active,
@@ -2357,6 +2419,7 @@ mod gui {
                         ToolbarMsg::OpenGroupMenu { group_id, x } => {
                             BrowserEvent::OpenGroupMenu { group_id, x }
                         }
+                        ToolbarMsg::OpenMoreMenu => BrowserEvent::OpenMoreMenu,
                         ToolbarMsg::GroupToggleCollapse { group_id } => {
                             BrowserEvent::GroupToggleCollapse { group_id }
                         }
@@ -2431,6 +2494,12 @@ mod gui {
                         OverlayMsg::CloseTab { id } => BrowserEvent::CloseTab(id),
                         OverlayMsg::SwitchTab { id } => BrowserEvent::SwitchTab(id),
                         OverlayMsg::Navigate { url } => BrowserEvent::Navigate { tab_id: 0, raw: url },
+                        OverlayMsg::NewIncognitoTab => BrowserEvent::NewIncognitoTab(None),
+                        OverlayMsg::OpenSwitcher => BrowserEvent::OpenSwitcher,
+                        OverlayMsg::ToggleSplit => BrowserEvent::ToggleSplit,
+                        OverlayMsg::SleepTabs => BrowserEvent::SleepBackgroundTabs,
+                        OverlayMsg::ToggleAlwaysOnTop => BrowserEvent::ToggleAlwaysOnTop,
+                        OverlayMsg::BurnAll => BrowserEvent::BurnAll,
                     };
                     let _ = proxy_ov.send_event(ev);
                 }
@@ -3003,6 +3072,20 @@ mod gui {
                             }
                             return;
                         }
+                        BrowserEvent::OpenMoreMenu => {
+                            let logical = window.inner_size().to_logical::<f64>(window.scale_factor());
+                            let w = 256.0;
+                            let h = 392.0;
+                            let px = (logical.width - w - 10.0).max(8.0);
+                            let _ = overlay.set_bounds(rect(px, 84.0, w, h));
+                            let _ = overlay.set_visible(true);
+                            raise_overlay(&overlay);
+                            let _ = overlay.focus();
+                            let _ = overlay.evaluate_script(
+                                "window.fluxdlOverlay && window.fluxdlOverlay.openMoreMenu();",
+                            );
+                            return;
+                        }
                         BrowserEvent::OverlayClose => {
                             let _ = overlay.set_visible(false);
                             return;
@@ -3115,7 +3198,7 @@ mod gui {
                         }
                         BrowserEvent::ToggleSplit => {
                             let tbh = current_toolbar_height(&store.borrow());
-                            let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                            let _auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
                             if split_tab_id.is_some() {
                                 split_tab_id = None;
                                 toast = Some(("Split View closed".to_string(), false));
@@ -3129,7 +3212,7 @@ mod gui {
                         }
                         BrowserEvent::ToggleSplitWith(id) => {
                             let tbh = current_toolbar_height(&store.borrow());
-                            let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                            let _auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
                             if id != active_id && tabs.iter().any(|t| t.id == id) {
                                 split_tab_id = Some(id);
                                 layout_tabs(&window, &mut tabs, active_id, split_tab_id, tbh, true);
@@ -4356,7 +4439,7 @@ mod gui {
                     let tbh = current_toolbar_height(&store.borrow());
                     let _ = overlay.set_visible(false);
                     let _ = toolbar.set_bounds(rect(0.0, 0.0, logical.width, tbh));
-                    let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                    let _auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
                     layout_tabs(&window, &mut tabs, active_id, split_tab_id, tbh, true);
                 }
                 Event::WindowEvent {

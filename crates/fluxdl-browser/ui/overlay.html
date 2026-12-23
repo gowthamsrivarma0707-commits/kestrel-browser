@@ -123,6 +123,26 @@
     <button class="item danger" id="gmCloseAll"><span>Close group tabs</span></button>
   </div>
 
+  <!-- Toolbar More (⋮) overflow menu -->
+  <div class="panel" id="moreMenu">
+    <div class="hdr">
+      <span>Kestrel Menu</span>
+      <button class="close-x" onclick="closeMenu()">&times;</button>
+    </div>
+    <button class="item" onclick="act('new_incognito_tab')"><span>New Ember Private Tab</span><span class="sub">Ctrl+Shift+N</span></button>
+    <button class="item" onclick="act('open_switcher')"><span>Quick Switcher</span><span class="sub">Ctrl+Shift+A</span></button>
+    <button class="item" onclick="act('toggle_split')"><span>Toggle Split View</span><span class="sub">Alt+S</span></button>
+    <button class="item" onclick="act('sleep_tabs')"><span>Sleep Background Tabs</span></button>
+    <button class="item" onclick="act('toggle_always_on_top')"><span>Always on Top</span></button>
+    <div class="sep"></div>
+    <button class="item" onclick="nav('fluxdl://bookmarks')"><span>Bookmarks &amp; Folders</span><span class="sub">Ctrl+B</span></button>
+    <button class="item" onclick="nav('fluxdl://history')"><span>History</span><span class="sub">Ctrl+H</span></button>
+    <button class="item" onclick="nav('fluxdl://check')"><span>Privacy &amp; Leak Check</span></button>
+    <button class="item" onclick="nav('fluxdl://about')"><span>About &amp; Updates</span></button>
+    <div class="sep"></div>
+    <button class="item danger" onclick="burnAll()"><span>Burn All (Panic Wipe)</span></button>
+  </div>
+
   <!-- Quick Switcher (Ctrl+Shift+A) -->
   <div class="panel" id="switcher">
     <div class="hdr">
@@ -136,6 +156,9 @@
 <script>
   const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
   const closeMenu = () => send({ type: "overlay_close" });
+  const act = (type) => { send({ type }); closeMenu(); };
+  const nav = (url) => { send({ type: "navigate", url }); closeMenu(); };
+  const burnAll = () => { send({ type: "burn_all" }); closeMenu(); };
   const COLORS = [
     ["orange", "#fb923c"], ["blue", "#38bdf8"], ["green", "#4ade80"], ["purple", "#c084fc"],
     ["red", "#f87171"], ["yellow", "#facc15"], ["pink", "#f472b6"], ["grey", "#94a3b8"]
@@ -291,6 +314,9 @@
         renderColors("gmColors", c, paint);
       };
       renderColors("gmColors", data.group.color, paint);
+    },
+    openMoreMenu() {
+      showPanel("moreMenu");
     },
     openSwitcher(data) {
       swData = data || { tabs: [], bookmarks: [], history: [] };

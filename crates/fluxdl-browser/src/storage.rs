@@ -86,6 +86,12 @@ pub enum BrowserTheme {
     Emerald,
     Crimson,
     Violet,
+    Nord,
+    Sunset,
+    Ocean,
+    Rose,
+    Forest,
+    Solarized,
     Light,
 }
 
@@ -103,6 +109,12 @@ impl BrowserTheme {
             Self::Emerald => "emerald",
             Self::Crimson => "crimson",
             Self::Violet => "violet",
+            Self::Nord => "nord",
+            Self::Sunset => "sunset",
+            Self::Ocean => "ocean",
+            Self::Rose => "rose",
+            Self::Forest => "forest",
+            Self::Solarized => "solarized",
             Self::Light => "light",
         }
     }

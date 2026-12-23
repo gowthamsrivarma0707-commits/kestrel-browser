@@ -954,6 +954,12 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
             <option value="emerald">Emerald</option>
             <option value="crimson">Crimson</option>
             <option value="violet">Violet</option>
+            <option value="nord">Nord Frost</option>
+            <option value="sunset">Sunset Amber</option>
+            <option value="ocean">Ocean Teal</option>
+            <option value="rose">Rose Quartz</option>
+            <option value="forest">Deep Forest</option>
+            <option value="solarized">Solarized Dark</option>
             <option value="light">Soft Light</option>
           </select>
         </div>
