@@ -16,3 +16,4 @@ Please report security or privacy vulnerabilities privately through GitHub Secur
   - FluxDL daemon bearer tokens remain strictly inside Rust backend processes and are never exposed to web page JS.
   - Google OAuth uses Authorization Code + PKCE in the system browser (no client secret stored).
 - **Anonymity Caveat:** No independent browser guarantees total anonymity against global observers. For high-risk threat models, use the official Tor Browser.
+- **Windows Smart App Control:** Local/release builds are unsigned unless signed via `scripts/sign-windows.ps1` with a trusted OV/EV code-signing certificate. Smart App Control in Enforced mode blocks unsigned executables because it cannot establish publisher identity or reputation; this is a signing/trust gap, not proof of malicious behavior. Self-signed certificates do not satisfy Smart App Control.

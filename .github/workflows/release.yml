@@ -23,6 +23,18 @@ jobs:
       - name: Build FluxDL daemon (Windows x64)
         run: cargo build --release -p fluxdl-daemon --features torrent
 
+      - name: Sign Windows binaries (when certificate secrets are configured)
+        shell: pwsh
+        env:
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          if ($env:WINDOWS_PFX_BASE64) {
+            ./scripts/sign-windows.ps1 -ExeDir target/release -PfxBase64 $env:WINDOWS_PFX_BASE64 -PfxPassword $env:WINDOWS_PFX_PASSWORD
+          } else {
+            Write-Host "No WINDOWS_PFX_BASE64 secret configured; Windows binaries remain unsigned."
+          }
+
       - name: Package zip and SHA-256
         shell: pwsh
         run: |

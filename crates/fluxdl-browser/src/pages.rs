@@ -175,6 +175,7 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
       <button id="openBookmarks">Bookmarks</button>
       <button id="openNetwork">Tor / VPN</button>
       <button id="openCheck">Leak Check</button>
+      <button id="openExtensions">Extensions</button>
       <button id="openSettings">Settings</button>
       <button id="openLogin">Account</button>
       <button id="openDownloads">FluxDL Downloads</button>
@@ -375,6 +376,7 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
   document.getElementById("openBookmarks").onclick = () => send({ type: "page_navigate", url: "fluxdl://bookmarks" });
   document.getElementById("openNetwork").onclick = () => send({ type: "page_navigate", url: "fluxdl://network" });
   document.getElementById("openCheck").onclick = () => send({ type: "page_navigate", url: "fluxdl://check" });
+  document.getElementById("openExtensions").onclick = () => send({ type: "page_navigate", url: "fluxdl://extensions" });
   document.getElementById("openSettings").onclick = () => send({ type: "page_navigate", url: "fluxdl://settings" });
   document.getElementById("openLogin").onclick = () => send({ type: "page_navigate", url: "fluxdl://login" });
   document.getElementById("openDownloads").onclick = () => send({ type: "page_open_downloads" });
@@ -999,6 +1001,13 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         </div>
         <div class="row">
           <div>
+            <div class="lbl">Chrome / Edge Extensions</div>
+            <div class="desc">Manage unpacked Chromium MV3/MV2 extensions loaded natively inside WebView2.</div>
+          </div>
+          <button class="btn primary" id="openExtensionsBtn">Manage Extensions</button>
+        </div>
+        <div class="row">
+          <div>
             <div class="lbl">Set Kestrel as Default Browser</div>
             <div class="desc">Registers Kestrel for HTTP/HTTPS &amp; HTML links (no admin required) and opens Windows Default Apps so you can pick Kestrel in one click.</div>
           </div>
@@ -1312,7 +1321,7 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         </div>
         <div class="row">
           <div>
-            <div class="lbl">Kestrel &times; Aegis v0.5.0</div>
+            <div class="lbl">Kestrel &times; Aegis v0.6.0</div>
             <div class="desc">Rust + WebView2 + adblock-rust + Tokio HTTP/CONNECT/SOCKS5 proxy + FluxDL (HTTP/FTP/yt-dlp/aria2c/BitTorrent).</div>
           </div>
           <div style="display:flex;gap:8px">
@@ -1453,6 +1462,7 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
   document.getElementById("checkUpdateBtn").onclick = () => send({ type: "check_updates" });
   document.getElementById("openDownloadsBtn").onclick = () => send({ type: "page_open_downloads" });
   document.getElementById("openNewTabCustomizeBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://newtab" });
+  document.getElementById("openExtensionsBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://extensions" });
   document.getElementById("openLoginBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://login" });
 
   window.fluxdlPage = {
@@ -2497,7 +2507,7 @@ pub const ABOUT_HTML: &str = r##"<!doctype html>
 <body>
   <div class="wrap">
     <div>
-      <h1>Kestrel &times; Aegis v0.5.0</h1>
+      <h1>Kestrel &times; Aegis v0.6.0</h1>
       <p class="sub">Lightweight Rust privacy browser with Brave-grade adblock, fail-closed Tor/WireGuard routing, tab groups, bookmark folders, and FluxDL turbo downloads.</p>
     </div>
     <div class="card">
@@ -2513,6 +2523,146 @@ pub const ABOUT_HTML: &str = r##"<!doctype html>
   const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
   document.getElementById("updBtn").onclick = () => send({ type: "check_updates" });
   window.fluxdlPage = { render() {} };
+</script>
+</body>
+</html>"##;
+
+pub const EXTENSIONS_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Extensions</title>
+<style>
+  :root { --bg:#08090e; --card:#141720; --border:rgba(255,255,255,0.10); --text:#f3f4f6; --muted:#9ca3af; --accent:#fb542b; --ok:#22c55e; --err:#ef4444; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif; background:var(--bg); color:var(--text); padding:28px 20px 60px; min-height:100vh; }
+  .wrap { max-width:860px; margin:0 auto; display:flex; flex-direction:column; gap:16px; }
+  .head { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+  h1 { font-size:26px; letter-spacing:-0.02em; }
+  .sub { font-size:13px; color:var(--muted); margin-top:3px; line-height:1.45; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  input[type="text"] { flex:1; min-width:240px; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:#0c0e14; color:var(--text); font-size:13px; outline:none; }
+  input[type="text"]:focus { border-color:rgba(251,84,43,0.65); }
+  button.btn { padding:8px 13px; border-radius:9px; border:1px solid var(--border); background:rgba(255,255,255,0.05); color:var(--text); cursor:pointer; font-size:12.5px; font-weight:500; }
+  button.btn:hover { border-color:rgba(255,255,255,0.28); }
+  button.btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; padding:10px 16px; }
+  button.btn.danger { border-color:rgba(239,68,68,0.45); color:#fca5a5; }
+  .note { padding:11px 13px; border-radius:10px; background:rgba(56,189,248,0.10); border:1px solid rgba(56,189,248,0.28); color:#bae6fd; font-size:12px; line-height:1.5; }
+  .list { display:flex; flex-direction:column; gap:10px; }
+  .ext { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px 16px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+  .meta { min-width:0; flex:1; }
+  .name { font-size:14.5px; font-weight:700; display:flex; align-items:center; gap:8px; }
+  .pill { font-size:10px; font-weight:700; padding:2px 7px; border-radius:999px; background:rgba(34,197,94,0.16); color:#86efac; text-transform:uppercase; }
+  .pill.off { background:rgba(255,255,255,0.08); color:var(--muted); }
+  .id { font-size:11px; color:var(--muted); margin-top:3px; font-family:ui-monospace,Consolas,monospace; word-break:break-all; }
+  .empty { background:var(--card); border:1px dashed var(--border); border-radius:14px; padding:30px 18px; text-align:center; color:var(--muted); font-size:13px; line-height:1.55; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <h1>Chrome &amp; Edge Extensions</h1>
+        <div class="sub">Native Chromium MV3/MV2 extension support powered by WebView2.</div>
+      </div>
+      <div class="row">
+        <button class="btn" id="openDirBtn">Open Folder</button>
+        <button class="btn" id="refreshBtn">Refresh</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="font-size:13.5px;font-weight:600">Load Unpacked Extension</div>
+      <form class="row" id="loadForm">
+        <input type="text" id="extPathInput" placeholder="Paste folder path containing manifest.json (e.g. C:\Extensions\uBlock0.chromium)" />
+        <button type="submit" class="btn primary">Install Extension</button>
+      </form>
+      <div class="row">
+        <button class="btn" id="cwsBtn">Browse Chrome Web Store</button>
+        <button class="btn" id="edgeBtn">Browse Edge Add-ons</button>
+      </div>
+      <div class="note">
+        <strong>How Google Chrome extensions work in Kestrel:</strong> WebView2 runs real Chromium MV3/MV2 extensions, but Google does not expose Chrome Web Store's proprietary one-click installer popup to third-party WebView2 browsers. Download or unpack any Chrome extension folder (with <code>manifest.json</code>) and paste its path above — or drop it into your Kestrel <code>extensions/</code> folder to auto-load on every startup.
+      </div>
+    </div>
+
+    <div class="list" id="extList"></div>
+  </div>
+<script>
+  const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
+  document.getElementById("loadForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const p = document.getElementById("extPathInput").value.trim().replace(/^"(.*)"$/, "$1");
+    if (!p) return;
+    send({ type: "ext_install_path", path: p });
+    document.getElementById("extPathInput").value = "";
+  });
+  document.getElementById("openDirBtn").onclick = () => send({ type: "ext_open_folder" });
+  document.getElementById("refreshBtn").onclick = () => send({ type: "ext_refresh" });
+  document.getElementById("cwsBtn").onclick = () => send({ type: "page_navigate", url: "https://chromewebstore.google.com/" });
+  document.getElementById("edgeBtn").onclick = () => send({ type: "page_navigate", url: "https://microsoftedge.microsoft.com/addons" });
+
+  window.fluxdlPage = {
+    render(data) {
+      const list = document.getElementById("extList");
+      list.innerHTML = "";
+      const items = data.extensions || [];
+      if (!items.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = data.extensionsDir
+          ? "No extensions installed yet. Paste an unpacked Chrome extension folder path above, or copy folders into:\n" + data.extensionsDir
+          : "No extensions installed yet.";
+        empty.style.whiteSpace = "pre-line";
+        list.appendChild(empty);
+        return;
+      }
+      items.forEach((ext) => {
+        const card = document.createElement("div");
+        card.className = "ext";
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        const nm = document.createElement("div");
+        nm.className = "name";
+        const t = document.createElement("span");
+        t.textContent = ext.name || ext.id;
+        const badge = document.createElement("span");
+        badge.className = "pill" + (ext.enabled ? "" : " off");
+        badge.textContent = ext.enabled ? "Enabled" : "Disabled";
+        nm.appendChild(t);
+        nm.appendChild(badge);
+        const idEl = document.createElement("div");
+        idEl.className = "id";
+        idEl.textContent = "ID: " + ext.id;
+        meta.appendChild(nm);
+        meta.appendChild(idEl);
+
+        const acts = document.createElement("div");
+        acts.className = "row";
+        const tog = document.createElement("button");
+        tog.type = "button";
+        tog.className = "btn";
+        tog.textContent = ext.enabled ? "Disable" : "Enable";
+        tog.onclick = () => send({ type: "ext_toggle", id: ext.id, enabled: !ext.enabled });
+        const rem = document.createElement("button");
+        rem.type = "button";
+        rem.className = "btn danger";
+        rem.textContent = "Remove";
+        rem.onclick = () => {
+          if (confirm("Remove extension \"" + (ext.name || ext.id) + "\"?")) {
+            send({ type: "ext_remove", id: ext.id });
+          }
+        };
+        acts.appendChild(tog);
+        acts.appendChild(rem);
+        card.appendChild(meta);
+        card.appendChild(acts);
+        list.appendChild(card);
+      });
+    }
+  };
 </script>
 </body>
 </html>"##;

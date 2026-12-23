@@ -100,6 +100,28 @@ if (-not (Test-Path $exePath)) {
   throw "Expected binary not found at $exePath"
 }
 
+# Strip Mark-of-the-Web (Zone.Identifier) from extracted files when present.
+Get-ChildItem -Path $InstallDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+  try { Unblock-File -Path $_.FullName -ErrorAction Stop } catch {}
+}
+
+# Report Authenticode / Smart App Control status with actionable guidance.
+$sig = Get-AuthenticodeSignature -FilePath $exePath -ErrorAction SilentlyContinue
+if ($sig -and $sig.Status -eq "Valid") {
+  Write-Host "      Signature: Valid ($($sig.SignerCertificate.Subject))" -ForegroundColor Green
+} else {
+  $policy = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue
+  $state = if ($policy) { [int]$policy.VerifiedAndReputablePolicyState } else { -1 }
+  $stateName = switch ($state) { 0 { "Off" } 1 { "Enforced" } 2 { "Evaluation" } default { "Not available" } }
+  if ($state -eq 1) {
+    Write-Host "      Windows Smart App Control is ENFORCED and this build is unsigned." -ForegroundColor Yellow
+    Write-Host "      Windows will block it until it is signed by a trusted publisher or SAC is turned off:" -ForegroundColor Yellow
+    Write-Host "      Settings > Privacy & security > App & browser control > Smart App Control > Off" -ForegroundColor DarkGray
+  } else {
+    Write-Host "      Signature: Unsigned (Smart App Control: $stateName)" -ForegroundColor DarkGray
+  }
+}
+
 if (-not $NoShortcut) {
   $wsh = New-Object -ComObject WScript.Shell
   $desktopLnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "Kestrel.lnk"

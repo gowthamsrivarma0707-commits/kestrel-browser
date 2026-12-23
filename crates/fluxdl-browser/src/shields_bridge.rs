@@ -14,6 +14,7 @@ pub const INTERNAL_NETWORK: &str = "fluxdl://network";
 pub const INTERNAL_DOWNLOADS: &str = "fluxdl://downloads";
 pub const INTERNAL_CHECK: &str = "fluxdl://check";
 pub const INTERNAL_ABOUT: &str = "fluxdl://about";
+pub const INTERNAL_EXTENSIONS: &str = "fluxdl://extensions";
 
 pub fn is_internal_page(url: &str) -> bool {
     matches!(
@@ -27,6 +28,7 @@ pub fn is_internal_page(url: &str) -> bool {
             | INTERNAL_DOWNLOADS
             | INTERNAL_CHECK
             | INTERNAL_ABOUT
+            | INTERNAL_EXTENSIONS
     )
 }
 

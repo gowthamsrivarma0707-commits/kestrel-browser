@@ -2,6 +2,10 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.6.0] - 2026-12-23
+### Added
+- **Chrome / Edge Extensions (`fluxdl://extensions`):** Real Chromium MV3/MV2 extension support powered by WebView2 (`with_browser_extensions_enabled`, `ICoreWebView2Profile7::{AddBrowserExtension, GetBrowserExtensions}`, `ICoreWebView2BrowserExtension::{Enable, Remove}`), toolbar puzzle-piece button, Load Unpacked folder installer (validates `manifest.json` & copies into `<data_dir>/extensions/` for auto-load on startup), live Enable/Disable/Remove controls, Open Extensions Folder, and Chrome Web Store / Edge Add-ons browser links.
+
 ## [0.5.0] - 2026-12-23
 ### Added
 - **Customizable New Tab Background Wallpapers:** Floating `Customize` drawer on `fluxdl://newtab` with 6 offline presets (`Kestrel`, `Aurora`, `Sunset`, `Cosmos`, `Forest`, `Minimal`), local image upload (PNG/JPG/WebP/GIF up to 12 MB), custom `https://` URL, Dim (`0–85%`) & Blur (`0–16px`) sliders, and Show Stats / Show Shortcuts toggles.

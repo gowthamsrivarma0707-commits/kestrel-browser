@@ -180,8 +180,8 @@ mod gui {
     use super::*;
     use crate::shields_bridge::{
         is_internal_page, BrowserAction, INTERNAL_ABOUT, INTERNAL_BOOKMARKS, INTERNAL_CHECK,
-        INTERNAL_DOWNLOADS, INTERNAL_HISTORY, INTERNAL_LOGIN, INTERNAL_NETWORK, INTERNAL_NEWTAB,
-        INTERNAL_SETTINGS,
+        INTERNAL_DOWNLOADS, INTERNAL_EXTENSIONS, INTERNAL_HISTORY, INTERNAL_LOGIN,
+        INTERNAL_NETWORK, INTERNAL_NEWTAB, INTERNAL_SETTINGS,
     };
     use crate::storage::{BrowserTheme, SearchEngine, TabGroupInfo, UserProfile};
     use aegis_network::{
@@ -215,6 +215,7 @@ mod gui {
         health: Mutex<TransportHealth>,
         wg_msg: Mutex<Option<(bool, String)>>,
         downloads: Mutex<(bool, Vec<serde_json::Value>)>,
+        extensions: Mutex<Vec<serde_json::Value>>,
     }
 
     static AEGIS: OnceLock<AegisRuntime> = OnceLock::new();
@@ -265,6 +266,7 @@ mod gui {
             health: Mutex::new(initial_health),
             wg_msg: Mutex::new(None),
             downloads: Mutex::new((false, Vec::new())),
+            extensions: Mutex::new(Vec::new()),
         });
         Some(port)
     }
@@ -469,6 +471,12 @@ mod gui {
         },
         UploadNewTabBg { data_url: String },
         ClearNewTabBgUpload { preset: String },
+        ExtInstallPath(String),
+        ExtToggle { id: String, enabled: bool },
+        ExtRemove(String),
+        ExtRefresh,
+        ExtOpenFolder,
+        ExtUpdated(Vec<serde_json::Value>),
         AddBookmark { url: String, title: String, folder: Option<String> },
         AddBookmarkFolder(String),
         RenameBookmarkFolder { old_name: String, new_name: String },
@@ -644,6 +652,11 @@ mod gui {
         },
         UploadNewTabBg { data_url: String },
         ClearNewTabBgUpload { preset: String },
+        ExtInstallPath { path: String },
+        ExtToggle { id: String, enabled: bool },
+        ExtRemove { id: String },
+        ExtRefresh,
+        ExtOpenFolder,
         UpdateSettings {
             search_engine: SearchEngine,
             #[serde(default)]
@@ -852,6 +865,230 @@ mod gui {
         TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
     }
 
+    fn extensions_dir() -> std::path::PathBuf {
+        let dir = portable_data_dir()
+            .or_else(|| AppConfig::data_dir().ok())
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join("extensions");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            let target = dst.join(entry.file_name());
+            if ty.is_dir() {
+                copy_dir_recursive(&entry.path(), &target)?;
+            } else {
+                std::fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn wv2_refresh_extensions(tab: &Tab, proxy: EventLoopProxy<BrowserEvent>) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Profile7, ICoreWebView2_13,
+        };
+        use webview2_com::{take_pwstr, ProfileGetBrowserExtensionsCompletedHandler};
+        use windows_core::{Interface, BOOL, PWSTR};
+        use wry::WebViewExtWindows;
+
+        let Ok(wv13) = tab.webview.webview().cast::<ICoreWebView2_13>() else {
+            return;
+        };
+        let Ok(profile) = (unsafe { wv13.Profile() }) else {
+            return;
+        };
+        let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
+            return;
+        };
+        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
+            move |hr, list_opt| {
+                let mut items = Vec::new();
+                if hr.is_ok() {
+                    if let Some(list) = list_opt {
+                        unsafe {
+                            let mut count = 0u32;
+                            if list.Count(&mut count).is_ok() {
+                                for i in 0..count {
+                                    if let Ok(ext) = list.GetValueAtIndex(i) {
+                                        let mut id_p = PWSTR::null();
+                                        let mut name_p = PWSTR::null();
+                                        let mut en = BOOL(0);
+                                        let id = if ext.Id(&mut id_p).is_ok() && !id_p.is_null() {
+                                            take_pwstr(id_p)
+                                        } else {
+                                            String::new()
+                                        };
+                                        let name = if ext.Name(&mut name_p).is_ok() && !name_p.is_null() {
+                                            take_pwstr(name_p)
+                                        } else {
+                                            id.clone()
+                                        };
+                                        let _ = ext.IsEnabled(&mut en);
+                                        items.push(serde_json::json!({
+                                            "id": id,
+                                            "name": name,
+                                            "enabled": en.as_bool(),
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = proxy.send_event(BrowserEvent::ExtUpdated(items));
+                Ok(())
+            },
+        ));
+        unsafe {
+            let _ = profile7.GetBrowserExtensions(&handler);
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn wv2_refresh_extensions(_tab: &Tab, proxy: EventLoopProxy<BrowserEvent>) {
+        let _ = proxy.send_event(BrowserEvent::ExtUpdated(Vec::new()));
+    }
+
+    #[cfg(target_os = "windows")]
+    fn wv2_add_extension(tab: &Tab, ext_path: &std::path::Path, proxy: EventLoopProxy<BrowserEvent>) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Profile7, ICoreWebView2_13,
+        };
+        use webview2_com::ProfileAddBrowserExtensionCompletedHandler;
+        use windows_core::{Interface, HSTRING};
+        use wry::WebViewExtWindows;
+
+        let Ok(wv13) = tab.webview.webview().cast::<ICoreWebView2_13>() else {
+            return;
+        };
+        let Ok(profile) = (unsafe { wv13.Profile() }) else {
+            return;
+        };
+        let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
+            return;
+        };
+        let path_hs = HSTRING::from(ext_path);
+        let handler = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
+            move |hr, _ext| {
+                if hr.is_ok() {
+                    let _ = proxy.send_event(BrowserEvent::Toast {
+                        text: "Chrome extension installed!".to_string(),
+                        warn: false,
+                    });
+                    let _ = proxy.send_event(BrowserEvent::ExtRefresh);
+                } else {
+                    let _ = proxy.send_event(BrowserEvent::Toast {
+                        text: "Extension load failed (check manifest.json)".to_string(),
+                        warn: true,
+                    });
+                }
+                Ok(())
+            },
+        ));
+        unsafe {
+            let _ = profile7.AddBrowserExtension(&path_hs, &handler);
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn wv2_add_extension(_tab: &Tab, _ext_path: &std::path::Path, proxy: EventLoopProxy<BrowserEvent>) {
+        let _ = proxy.send_event(BrowserEvent::Toast {
+            text: "WebView2 extensions are Windows-only; copied to extensions/".to_string(),
+            warn: false,
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    fn wv2_toggle_or_remove_extension(
+        tab: &Tab,
+        target_id: String,
+        enable: Option<bool>,
+        proxy: EventLoopProxy<BrowserEvent>,
+    ) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Profile7, ICoreWebView2_13,
+        };
+        use webview2_com::{
+            take_pwstr, BrowserExtensionEnableCompletedHandler,
+            BrowserExtensionRemoveCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
+        };
+        use windows_core::{Interface, PWSTR};
+        use wry::WebViewExtWindows;
+
+        let Ok(wv13) = tab.webview.webview().cast::<ICoreWebView2_13>() else {
+            return;
+        };
+        let Ok(profile) = (unsafe { wv13.Profile() }) else {
+            return;
+        };
+        let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
+            return;
+        };
+        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
+            move |hr, list_opt| {
+                if hr.is_ok() {
+                    if let Some(list) = list_opt {
+                        unsafe {
+                            let mut count = 0u32;
+                            if list.Count(&mut count).is_ok() {
+                                for i in 0..count {
+                                    if let Ok(ext) = list.GetValueAtIndex(i) {
+                                        let mut id_p = PWSTR::null();
+                                        let id = if ext.Id(&mut id_p).is_ok() && !id_p.is_null() {
+                                            take_pwstr(id_p)
+                                        } else {
+                                            String::new()
+                                        };
+                                        if id == target_id {
+                                            let px = proxy.clone();
+                                            match enable {
+                                                Some(en) => {
+                                                    let h = BrowserExtensionEnableCompletedHandler::create(Box::new(move |_| {
+                                                        let _ = px.send_event(BrowserEvent::ExtRefresh);
+                                                        Ok(())
+                                                    }));
+                                                    let _ = ext.Enable(en, &h);
+                                                }
+                                                None => {
+                                                    let h = BrowserExtensionRemoveCompletedHandler::create(Box::new(move |_| {
+                                                        let _ = px.send_event(BrowserEvent::ExtRefresh);
+                                                        Ok(())
+                                                    }));
+                                                    let _ = ext.Remove(&h);
+                                                }
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            },
+        ));
+        unsafe {
+            let _ = profile7.GetBrowserExtensions(&handler);
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn wv2_toggle_or_remove_extension(
+        _tab: &Tab,
+        _target_id: String,
+        _enable: Option<bool>,
+        _proxy: EventLoopProxy<BrowserEvent>,
+    ) {
+    }
+
     fn internal_html(page: &str) -> (&'static str, &'static str) {
         match page {
             INTERNAL_BOOKMARKS => (pages::BOOKMARKS_HTML, "Bookmarks"),
@@ -862,6 +1099,7 @@ mod gui {
             INTERNAL_DOWNLOADS => (pages::DOWNLOADS_HTML, "Downloads"),
             INTERNAL_CHECK => (pages::CHECK_HTML, "Privacy & Leak Check"),
             INTERNAL_ABOUT => (pages::ABOUT_HTML, "About Kestrel"),
+            INTERNAL_EXTENSIONS => (pages::EXTENSIONS_HTML, "Extensions"),
             _ => (pages::NEWTAB_HTML, "New Tab"),
         }
     }
@@ -967,6 +1205,11 @@ mod gui {
         } else {
             None
         };
+        let ext_list = AEGIS
+            .get()
+            .and_then(|a| a.extensions.lock().ok().map(|e| e.clone()))
+            .unwrap_or_default();
+        let ext_dir_str = extensions_dir().to_string_lossy().to_string();
         let payload = serde_json::json!({
             "bookmarks": store.data.bookmarks,
             "bookmarkFolders": store.data.bookmark_folders,
@@ -974,6 +1217,8 @@ mod gui {
             "history": store.data.history,
             "settings": store.data.settings,
             "newtabBgDataUrl": newtab_bg_data,
+            "extensions": ext_list,
+            "extensionsDir": ext_dir_str,
             "totals": store.data.totals,
             "disabledHosts": hosts,
             "globalEnabled": ctrl.global_enabled(),
@@ -1475,7 +1720,17 @@ mod gui {
                     }
                 }
             }
-            base_builder.with_additional_browser_args(&args)
+            let builder = base_builder.with_additional_browser_args(&args);
+            // WebView2 InPrivate controllers cannot load/manage browser extensions.
+            // Enabling extension loading on an Ember tab makes wry's init_webview fail,
+            // so keep extensions off for private tabs.
+            if incognito {
+                builder.with_browser_extensions_enabled(false)
+            } else {
+                builder
+                    .with_browser_extensions_enabled(true)
+                    .with_extensions_path(extensions_dir())
+            }
         };
         let builder = base_builder
             .with_bounds(bounds)
@@ -1572,6 +1827,11 @@ mod gui {
                     PageMsg::ClearNewTabBgUpload { preset } => {
                         BrowserEvent::ClearNewTabBgUpload { preset }
                     }
+                    PageMsg::ExtInstallPath { path } => BrowserEvent::ExtInstallPath(path),
+                    PageMsg::ExtToggle { id, enabled } => BrowserEvent::ExtToggle { id, enabled },
+                    PageMsg::ExtRemove { id } => BrowserEvent::ExtRemove(id),
+                    PageMsg::ExtRefresh => BrowserEvent::ExtRefresh,
+                    PageMsg::ExtOpenFolder => BrowserEvent::ExtOpenFolder,
                     PageMsg::UpdateSettings {
                         search_engine,
                         theme,
@@ -2392,7 +2652,7 @@ mod gui {
                             }
                         }
                         BrowserEvent::NewIncognitoTab(initial) => {
-                            if let Ok(tab) = create_tab(
+                            match create_tab(
                                 next_id,
                                 &window,
                                 &mut web_context,
@@ -2405,26 +2665,32 @@ mod gui {
                                 true,
                                 false,
                             ) {
-                                let new_id = next_id;
-                                next_id += 1;
-                                let mins = store.borrow().data.settings.ember_minutes;
-                                let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
-                                for t in &mut tabs {
-                                    let _ = t.webview.set_visible(false);
-                                    if auto_sleep {
-                                        set_tab_sleep(t, true);
+                                Ok(tab) => {
+                                    let new_id = next_id;
+                                    next_id += 1;
+                                    let mins = store.borrow().data.settings.ember_minutes;
+                                    let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                                    for t in &mut tabs {
+                                        let _ = t.webview.set_visible(false);
+                                        if auto_sleep {
+                                            set_tab_sleep(t, true);
+                                        }
                                     }
+                                    tabs.push(tab);
+                                    active_id = new_id;
+                                    toast = Some((
+                                        if mins > 0 {
+                                            format!("Ember private tab opened (auto-closes in {mins}m)")
+                                        } else {
+                                            "Private tab opened (no history saved)".to_string()
+                                        },
+                                        false,
+                                    ));
                                 }
-                                tabs.push(tab);
-                                active_id = new_id;
-                                toast = Some((
-                                    if mins > 0 {
-                                        format!("Ember private tab opened (auto-closes in {mins}m)")
-                                    } else {
-                                        "Private tab opened (no history saved)".to_string()
-                                    },
-                                    false,
-                                ));
+                                Err(e) => {
+                                    eprintln!("[Ember] Failed to create private tab: {e:#}");
+                                    toast = Some((format!("Could not open private tab: {e}"), true));
+                                }
                             }
                         }
                         BrowserEvent::ReopenClosedTab => {
@@ -3077,6 +3343,9 @@ mod gui {
                                 tab.title = title.to_string();
                                 let _ = tab.webview.load_html(html);
                                 render_internal_page(tab, &store.borrow(), &ctrl.borrow(), selected_bm_folder.as_deref());
+                                if page == INTERNAL_EXTENSIONS {
+                                    wv2_refresh_extensions(tab, proxy.clone());
+                                }
                             }
                         }
                         BrowserEvent::OpenBookmarkFolder(folder) => {
@@ -3404,6 +3673,69 @@ mod gui {
                                     render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                                 }
                             }
+                        }
+                        BrowserEvent::ExtInstallPath(raw_path) => {
+                            let src = std::path::PathBuf::from(raw_path.trim());
+                            if !src.join("manifest.json").is_file() {
+                                toast = Some(("Folder must contain manifest.json".to_string(), true));
+                            } else {
+                                let slug = src
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("extension")
+                                    .to_string();
+                                let dst = extensions_dir().join(slug);
+                                let target = if dst == src {
+                                    src
+                                } else {
+                                    let _ = std::fs::remove_dir_all(&dst);
+                                    if copy_dir_recursive(&src, &dst).is_ok() { dst } else { src }
+                                };
+                                if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                    wv2_add_extension(tab, &target, proxy.clone());
+                                }
+                                toast = Some(("Installing Chrome extension...".to_string(), false));
+                            }
+                        }
+                        BrowserEvent::ExtToggle { id, enabled } => {
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                wv2_toggle_or_remove_extension(tab, id, Some(enabled), proxy.clone());
+                            }
+                        }
+                        BrowserEvent::ExtRemove(id) => {
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                wv2_toggle_or_remove_extension(tab, id, None, proxy.clone());
+                            }
+                            toast = Some(("Extension removed".to_string(), false));
+                        }
+                        BrowserEvent::ExtRefresh => {
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                wv2_refresh_extensions(tab, proxy.clone());
+                            }
+                            return;
+                        }
+                        BrowserEvent::ExtOpenFolder => {
+                            let dir = extensions_dir();
+                            #[cfg(windows)]
+                            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                            #[cfg(target_os = "linux")]
+                            let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                            #[cfg(target_os = "macos")]
+                            let _ = std::process::Command::new("open").arg(&dir).spawn();
+                            return;
+                        }
+                        BrowserEvent::ExtUpdated(items) => {
+                            if let Some(aegis) = AEGIS.get() {
+                                if let Ok(mut guard) = aegis.extensions.lock() {
+                                    *guard = items;
+                                }
+                            }
+                            for t in &tabs {
+                                if t.url.borrow().as_str() == INTERNAL_EXTENSIONS {
+                                    render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
+                                }
+                            }
+                            return;
                         }
                         BrowserEvent::UpdateFilters => {
                             let proxy_upd = proxy.clone();

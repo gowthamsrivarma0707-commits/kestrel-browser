@@ -1,4 +1,4 @@
-# Kestrel × Aegis Browser & FluxDL (v0.4.0)
+# Kestrel × Aegis Browser & FluxDL (v0.6.0)
 
 A lightweight (~5 MB) Rust privacy browser for Windows combining **Brave-grade `adblock-rust` (144k+ rules)**, **Chrome-style Tab Groups & Bookmark Folders**, **Split View**, **Ember self-destructing tabs**, **fail-closed Tor / WireGuard routing**, and the **FluxDL** turbo multi-connection + video/BitTorrent download engine.
 
@@ -13,6 +13,9 @@ A lightweight (~5 MB) Rust privacy browser for Windows combining **Brave-grade `
 - **Tab Sleeping** — Toolbar **`Sleep`** button & auto-sleep via WebView2 `MemoryUsageLevel::Low`/`Normal`.
 - **Per-Site Zoom (`Ctrl++` / `Ctrl+-` / `Ctrl+0`)**, **Tab Audio Indicator & Mute (`Alt+M`)**, **Always-on-Top Window Pin**, and **6 Live Themes** (`Obsidian`, `Midnight`, `Emerald`, `Crimson`, `Violet`, `Light`).
 - **Search Keyword Bangs** — `!gh`, `!yt`, `!w`, `!rs`, `!docs`, `!ddg`, `!g`, `!b`, `!sp`, `!r`, `!so`, plus custom search templates.
+- **Chrome / Edge Extensions (`fluxdl://extensions`)** — Native WebView2 MV3/MV2 extension support: load unpacked extension folders (`manifest.json`), auto-load from `<data_dir>/extensions/`, live Enable / Disable / Remove, and direct Chrome Web Store / Edge Add-ons links.
+- **Customizable New Tab Wallpapers** — Floating `Customize` drawer with 6 offline gradient presets, local image upload (PNG/JPG/WebP/GIF up to 12 MB), custom `https://` URL, Dim/Blur sliders, and Show Stats/Shortcuts toggles.
+- **Set as Default Browser Button** — Registers Kestrel under `HKCU` on Windows (no admin required) for `http`, `https`, `.htm`, and `.html`, supports CLI startup URLs, and jumps straight to Windows Default Apps.
 - **Portable Mode** — Place an empty `portable.flag` file beside `fluxdl-browser.exe` to store profile data in `./data/`.
 
 ### Privacy, Security & Anonymity
@@ -92,6 +95,18 @@ cargo build --release -p fluxdl-daemon --features torrent
 # Refresh adblock filter cache
 .\target\release\fluxdl-browser.exe --update-filters
 ```
+
+## Windows Smart App Control & Code Signing
+
+Windows 11 **Smart App Control** in **Enforced** mode hard-blocks unsigned executables ("We could not verify its publisher to confirm it was safe to run") with no *Run anyway* button. Locally built `fluxdl-browser.exe` / `fluxdl.exe` are unsigned, so this is expected — not a malware verdict.
+
+- **Run a local build today:** Settings → *Privacy & security* → *App & browser control* → *Smart App Control settings* → **Off**, then relaunch. Note: disabling SAC is normally one-way unless it was in Evaluation mode.
+- **Sign release binaries:** Both Windows executables embed VERSIONINFO (company/product/version) and support Authenticode SHA-256 signing with RFC3161 timestamping:
+  ```powershell
+  .\scripts\sign-windows.ps1 -PfxPath .\cert.pfx -PfxPassword "..."
+  ```
+  For CI, set repository secrets `WINDOWS_PFX_BASE64` (base64 of the PFX) and `WINDOWS_PFX_PASSWORD`; `.github/workflows/release.yml` signs automatically when present.
+- **Local dev self-signing:** `.\scripts\sign-windows.ps1 -SelfSigned` creates a temporary self-signed certificate for testing — **this does not satisfy Smart App Control**, which requires a Microsoft-trusted OV/EV code-signing certificate and established publisher reputation.
 
 ## Optional Video Tools (Windows)
 
