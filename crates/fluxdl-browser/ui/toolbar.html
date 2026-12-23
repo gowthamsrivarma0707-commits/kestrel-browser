@@ -136,6 +136,19 @@
   .shields-btn.off svg { color: var(--muted); }
   .shields-btn:hover { filter: brightness(1.12); }
 
+  .net-btn {
+    display: inline-flex; align-items: center; gap: 5px; height: 28px;
+    padding: 0 9px; border-radius: 999px; flex: 0 0 auto;
+    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12);
+    color: #d1d5db; font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em;
+    cursor: pointer; transition: filter 120ms ease, border-color 120ms ease;
+  }
+  .net-btn.tor { color: #e9d5ff; border-color: rgba(168,85,247,0.58); background: rgba(168,85,247,0.20); }
+  .net-btn.vpn { color: #bbf7d0; border-color: rgba(34,197,94,0.58); background: rgba(34,197,94,0.18); }
+  .net-btn.tripped { color: #fecaca; border-color: rgba(239,68,68,0.75); background: rgba(239,68,68,0.22); }
+  .net-btn:hover { filter: brightness(1.14); }
+  .net-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
   .sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; flex: 0 0 auto; }
 
   .account-btn {
@@ -215,6 +228,9 @@
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z"/></svg>
       <span id="blockedCount">0</span>
     </button>
+    <button class="net-btn" id="netBtn" title="Aegis Network & Anonymity (Direct / Tor / WireGuard / Kill-Switch)">
+      <span class="net-dot"></span><span id="netLabel">DIRECT</span>
+    </button>
     <div class="sep"></div>
     <button class="icon-btn turbo" id="videoDlBtn" title="Fast Video Download (yt-dlp + aria2c)">
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
@@ -257,6 +273,7 @@
   document.getElementById("readerBtn").onclick = () => send({ type: "toggle_reader" });
   document.getElementById("starBtn").onclick = () => send({ type: "toggle_bookmark" });
   document.getElementById("shieldsBtn").onclick = () => send({ type: "toggle_shields" });
+  document.getElementById("netBtn").onclick = () => send({ type: "open_page", page: "fluxdl://network" });
   document.getElementById("videoDlBtn").onclick = () => send({ type: "download_video" });
   document.getElementById("downloadsBtn").onclick = () => send({ type: "downloads" });
   document.getElementById("historyBtn").onclick = () => send({ type: "open_page", page: "fluxdl://history" });
@@ -417,6 +434,17 @@
           btn.innerHTML = USER_SVG;
           btn.title = "Sign in / Account";
         }
+      }
+      if (typeof state.netLabel === "string") {
+        const nb = document.getElementById("netBtn");
+        document.getElementById("netLabel").textContent = state.netLabel;
+        nb.className = "net-btn" + (state.killSwitchTripped
+          ? " tripped"
+          : state.netLabel.includes("TOR")
+            ? " tor"
+            : state.netLabel === "VPN"
+              ? " vpn"
+              : "");
       }
       if (typeof state.toast === "string" && state.toast) {
         showToast(state.toast, !!state.toastWarn);

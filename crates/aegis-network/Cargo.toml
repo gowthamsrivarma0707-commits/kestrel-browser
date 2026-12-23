@@ -1,0 +1,18 @@
+[package]
+name = "aegis-network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Reserved feature flags for future in-process pure-Rust transports:
+tor-arti = []
+vpn-wireguard = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"

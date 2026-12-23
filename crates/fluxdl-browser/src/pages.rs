@@ -113,6 +113,7 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
     <div class="links">
       <button id="openHistory">History</button>
       <button id="openBookmarks">Bookmarks</button>
+      <button id="openNetwork">Tor / VPN</button>
       <button id="openSettings">Settings</button>
       <button id="openLogin">Account</button>
       <button id="openDownloads">FluxDL Downloads</button>
@@ -129,6 +130,7 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
   document.getElementById("manageBookmarks").onclick = () => send({ type: "page_navigate", url: "fluxdl://bookmarks" });
   document.getElementById("openHistory").onclick = () => send({ type: "page_navigate", url: "fluxdl://history" });
   document.getElementById("openBookmarks").onclick = () => send({ type: "page_navigate", url: "fluxdl://bookmarks" });
+  document.getElementById("openNetwork").onclick = () => send({ type: "page_navigate", url: "fluxdl://network" });
   document.getElementById("openSettings").onclick = () => send({ type: "page_navigate", url: "fluxdl://settings" });
   document.getElementById("openLogin").onclick = () => send({ type: "page_navigate", url: "fluxdl://login" });
   document.getElementById("openDownloads").onclick = () => send({ type: "page_open_downloads" });
@@ -702,6 +704,268 @@ pub const LOGIN_HTML: &str = r##"<!doctype html>
       } else {
         inView.classList.add("hidden");
         outView.classList.remove("hidden");
+      }
+    }
+  };
+</script>
+</body>
+</html>"##;
+
+pub const NETWORK_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Network &amp; Anonymity</title>
+<style>
+  :root {
+    --bg: #08090e;
+    --card: rgba(20, 22, 30, 0.90);
+    --border: rgba(255,255,255,0.10);
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --accent: #fb542b;
+    --tor: #a855f7;
+    --vpn: #22c55e;
+    --danger: #ef4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    background:
+      radial-gradient(circle at 18% 12%, rgba(168,85,247,0.14), transparent 36%),
+      radial-gradient(circle at 82% 84%, rgba(34,197,94,0.12), transparent 40%),
+      var(--bg);
+    color: var(--text); padding: 28px 20px; min-height: 100vh;
+  }
+  .wrap { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 26px; letter-spacing: -0.02em; }
+  .pill {
+    padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
+    background: rgba(255,255,255,0.06); border: 1px solid var(--border); color: var(--muted);
+  }
+  .pill.tor { color: #e9d5ff; border-color: rgba(168,85,247,0.55); background: rgba(168,85,247,0.18); }
+  .pill.vpn { color: #bbf7d0; border-color: rgba(34,197,94,0.55); background: rgba(34,197,94,0.16); }
+  .pill.tripped { color: #fecaca; border-color: rgba(239,68,68,0.65); background: rgba(239,68,68,0.18); }
+  .card {
+    padding: 18px; border-radius: 14px; background: var(--card);
+    border: 1px solid var(--border); display: flex; flex-direction: column; gap: 14px;
+  }
+  .modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .mode-btn {
+    padding: 12px 10px; border-radius: 11px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.03); color: var(--text); cursor: pointer;
+    font-size: 13px; font-weight: 600; text-align: center;
+    transition: border-color 120ms ease, background 120ms ease;
+  }
+  .mode-btn small { display: block; font-size: 10.5px; color: var(--muted); font-weight: 400; margin-top: 3px; }
+  .mode-btn.active { border-color: var(--accent); background: rgba(251,84,43,0.16); }
+  .mode-btn.active.tor { border-color: var(--tor); background: rgba(168,85,247,0.20); }
+  .mode-btn.active.vpn { border-color: var(--vpn); background: rgba(34,197,94,0.18); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+  .lbl { font-size: 14px; font-weight: 600; }
+  .desc { font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.4; }
+  input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
+  input[type="text"], select, textarea {
+    padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border);
+    background: #0e1017; color: var(--text); font-size: 12.5px; outline: none;
+  }
+  textarea { width: 100%; min-height: 108px; font-family: ui-monospace, Consolas, monospace; resize: vertical; }
+  button.primary {
+    padding: 9px 15px; border-radius: 10px; border: none;
+    background: linear-gradient(135deg, #fb542b, #ea580c); color: #fff; font-weight: 600; cursor: pointer;
+  }
+  button.ghost {
+    padding: 8px 13px; border-radius: 10px; border: 1px solid var(--border);
+    background: transparent; color: var(--text); cursor: pointer; font-size: 12.5px;
+  }
+  button.ghost:hover { border-color: rgba(255,255,255,0.28); }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .stat { padding: 12px; border-radius: 11px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); }
+  .stat .num { font-size: 20px; font-weight: 700; }
+  .stat .k { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .status-line { font-size: 12px; color: var(--muted); }
+  .status-line.ok { color: #86efac; }
+  .status-line.err { color: #fca5a5; }
+  @media (max-width: 640px) { .modes, .stats { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <h1>Kestrel &times; Aegis Network</h1>
+        <p class="desc">Fail-closed routing over the live local Tokio HTTP/CONNECT + SOCKS5 proxy.</p>
+      </div>
+      <span class="pill" id="liveBadge">DIRECT</span>
+    </div>
+
+    <div class="card">
+      <div class="lbl">Routing Mode</div>
+      <div class="modes">
+        <button class="mode-btn" data-mode="direct">Direct<small>.onion blocked</small></button>
+        <button class="mode-btn" data-mode="tor">Tor<small>SOCKS5 remote DNS</small></button>
+        <button class="mode-btn" data-mode="wire_guard">WireGuard<small>BYO VPN proxy</small></button>
+        <button class="mode-btn" data-mode="tor_over_wire_guard">Tor + VPN<small>Double hop</small></button>
+      </div>
+      <div class="row">
+        <div>
+          <div class="lbl">Fail-Closed Kill-Switch</div>
+          <div class="desc">Block all non-local traffic with HTTP 403 when Tor or WireGuard is disconnected (never falls back to Direct).</div>
+        </div>
+        <input type="checkbox" id="killSwitch" checked />
+      </div>
+      <div class="row">
+        <div>
+          <div class="lbl">Tor Security Level</div>
+          <div class="desc">Safest enforces strict anti-fingerprinting and blocks scripts.</div>
+        </div>
+        <select id="torLevel">
+          <option value="standard">Standard</option>
+          <option value="safer">Safer</option>
+          <option value="safest">Safest</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <div>
+          <div class="lbl">Upstream SOCKS5 Endpoints</div>
+          <div class="desc" id="healthLine">Checking local transport reachability...</div>
+        </div>
+        <button class="ghost" id="probeBtn">Re-check Health</button>
+      </div>
+      <div class="row">
+        <div style="flex:1;min-width:200px">
+          <div class="desc" style="margin-bottom:4px">Tor SOCKS5 Address (e.g. 127.0.0.1:9050 or 9150)</div>
+          <input type="text" id="torSocks" style="width:100%" placeholder="127.0.0.1:9050" />
+        </div>
+        <div style="flex:1;min-width:200px">
+          <div class="desc" style="margin-bottom:4px">WireGuard SOCKS5 Address (optional)</div>
+          <input type="text" id="wgSocks" style="width:100%" placeholder="127.0.0.1:1080" />
+        </div>
+      </div>
+      <div class="row">
+        <span class="status-line" id="proxyAddrLine">Proxy: starting...</span>
+        <button class="primary" id="saveNetBtn">Apply Policy Live</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="lbl">BYO WireGuard <code>.conf</code> Validator</div>
+      <div class="desc">Paste a Mullvad, Proton, or self-hosted WireGuard config to validate syntax &amp; extract endpoint summary. Private keys are never saved or logged.</div>
+      <textarea id="wgConf" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.64.0.2/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = 185.213.154.68:51820&#10;AllowedIPs = 0.0.0.0/0"></textarea>
+      <div class="row">
+        <span class="status-line" id="wgStatus"></span>
+        <button class="ghost" id="validateWgBtn">Validate Config</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <div class="lbl">Live Loopback Proxy Telemetry</div>
+        <button class="ghost" id="refreshStatsBtn">Refresh</button>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="num" id="stAllowed">0</div><div class="k">Allowed</div></div>
+        <div class="stat"><div class="num" style="color:#fb542b" id="stBlocked">0</div><div class="k">Blocked</div></div>
+        <div class="stat"><div class="num" style="color:#ef4444" id="stKill">0</div><div class="k">Kill-Switch 403</div></div>
+        <div class="stat"><div class="num" style="color:#a855f7" id="stOnion">0</div><div class="k">.onion Guarded</div></div>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="num" style="color:#22c55e" id="stRedir">0</div><div class="k">HTTPS 308 Upgrades</div></div>
+        <div class="stat"><div class="num" id="stTunnels">0</div><div class="k">CONNECT Tunnels</div></div>
+        <div class="stat"><div class="num" id="stActive">0</div><div class="k">Active Conns</div></div>
+        <div class="stat"><div class="num" id="stErrors">0</div><div class="k">Errors</div></div>
+      </div>
+    </div>
+  </div>
+<script>
+  const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
+  let selectedMode = "direct";
+
+  function highlightMode() {
+    document.querySelectorAll(".mode-btn").forEach((btn) => {
+      const m = btn.getAttribute("data-mode");
+      btn.className = "mode-btn" + (m === selectedMode
+        ? " active" + (m.includes("tor") ? " tor" : m === "wire_guard" ? " vpn" : "")
+        : "");
+    });
+  }
+
+  function pushPolicy() {
+    send({
+      type: "update_network",
+      mode: selectedMode,
+      kill_switch: document.getElementById("killSwitch").checked,
+      tor_level: document.getElementById("torLevel").value,
+      tor_socks_addr: document.getElementById("torSocks").value.trim() || "127.0.0.1:9050",
+      wg_socks_addr: document.getElementById("wgSocks").value.trim()
+    });
+  }
+
+  document.querySelectorAll(".mode-btn").forEach((btn) => {
+    btn.onclick = () => {
+      selectedMode = btn.getAttribute("data-mode");
+      highlightMode();
+      pushPolicy();
+    };
+  });
+  document.getElementById("killSwitch").addEventListener("change", pushPolicy);
+  document.getElementById("torLevel").addEventListener("change", pushPolicy);
+  document.getElementById("saveNetBtn").addEventListener("click", pushPolicy);
+  document.getElementById("probeBtn").addEventListener("click", () => send({ type: "probe_network" }));
+  document.getElementById("refreshStatsBtn").addEventListener("click", () => send({ type: "probe_network" }));
+  document.getElementById("validateWgBtn").addEventListener("click", () => {
+    send({ type: "validate_wg", conf: document.getElementById("wgConf").value });
+  });
+
+  window.fluxdlPage = {
+    render(data) {
+      if (data.network) {
+        selectedMode = data.network.mode || "direct";
+        highlightMode();
+        document.getElementById("killSwitch").checked = data.network.kill_switch !== false;
+        document.getElementById("torLevel").value = data.network.tor_level || "standard";
+        if (document.activeElement !== document.getElementById("torSocks")) {
+          document.getElementById("torSocks").value = data.network.tor_socks_addr || "127.0.0.1:9050";
+        }
+        if (document.activeElement !== document.getElementById("wgSocks")) {
+          document.getElementById("wgSocks").value = data.network.wg_socks_addr || "";
+        }
+      }
+      if (data.proxyAddr) {
+        document.getElementById("proxyAddrLine").textContent = "Live loopback proxy: http://" + data.proxyAddr;
+      }
+      if (data.netHealth) {
+        const t = data.netHealth.tor_connected ? "Tor: REACHABLE" : "Tor: offline";
+        const w = data.netHealth.wireguard_connected ? "WireGuard SOCKS5: REACHABLE" : "WireGuard SOCKS5: offline";
+        const el = document.getElementById("healthLine");
+        el.textContent = t + "  |  " + w;
+        el.className = "desc status-line" + ((data.netHealth.tor_connected || data.netHealth.wireguard_connected) ? " ok" : "");
+      }
+      const badge = document.getElementById("liveBadge");
+      const labels = { direct: "DIRECT", tor: "TOR", wire_guard: "VPN", tor_over_wire_guard: "TOR+VPN" };
+      badge.textContent = (data.killSwitchTripped ? "KILL-SWITCH BLOCKING · " : "") + (labels[selectedMode] || "DIRECT");
+      badge.className = "pill" + (data.killSwitchTripped ? " tripped" : selectedMode.includes("tor") ? " tor" : selectedMode === "wire_guard" ? " vpn" : "");
+
+      if (data.proxyStats) {
+        const s = data.proxyStats;
+        document.getElementById("stAllowed").textContent = String(s.allowed_requests || 0);
+        document.getElementById("stBlocked").textContent = String(s.blocked_requests || 0);
+        document.getElementById("stKill").textContent = String(s.kill_switch_blocks || 0);
+        document.getElementById("stOnion").textContent = String(s.onion_blocks || 0);
+        document.getElementById("stRedir").textContent = String(s.redirected_requests || 0);
+        document.getElementById("stTunnels").textContent = String(s.connect_tunnels || 0);
+        document.getElementById("stActive").textContent = String(s.active_connections || 0);
+        document.getElementById("stErrors").textContent = String(s.error_count || 0);
+      }
+      if (data.wgMessage) {
+        const el = document.getElementById("wgStatus");
+        el.textContent = data.wgMessage.text;
+        el.className = "status-line " + (data.wgMessage.ok ? "ok" : "err");
       }
     }
   };

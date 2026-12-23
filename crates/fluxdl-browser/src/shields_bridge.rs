@@ -10,11 +10,17 @@ pub const INTERNAL_BOOKMARKS: &str = "fluxdl://bookmarks";
 pub const INTERNAL_HISTORY: &str = "fluxdl://history";
 pub const INTERNAL_SETTINGS: &str = "fluxdl://settings";
 pub const INTERNAL_LOGIN: &str = "fluxdl://login";
+pub const INTERNAL_NETWORK: &str = "fluxdl://network";
 
 pub fn is_internal_page(url: &str) -> bool {
     matches!(
         url,
-        INTERNAL_NEWTAB | INTERNAL_BOOKMARKS | INTERNAL_HISTORY | INTERNAL_SETTINGS | INTERNAL_LOGIN
+        INTERNAL_NEWTAB
+            | INTERNAL_BOOKMARKS
+            | INTERNAL_HISTORY
+            | INTERNAL_SETTINGS
+            | INTERNAL_LOGIN
+            | INTERNAL_NETWORK
     )
 }
 

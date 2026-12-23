@@ -1,14 +1,25 @@
-# Kestrel Browser & FluxDL
+# Kestrel × Aegis Browser & FluxDL (v0.2.0)
 
-A fast, lightweight Rust privacy browser (**Kestrel**) paired with a multi-protocol download engine (**FluxDL**).
+A fast, lightweight Rust privacy browser (**Kestrel**) combining **Brave-style Shields**, **Aegis anonymity/VPN routing** (Direct / Tor / BYO WireGuard / Tor+VPN with fail-closed kill-switch & `.onion` leak guard), and the **FluxDL** multi-protocol turbo download engine.
 
 ## Workspace Crates
 
+- **`crates/aegis-network`** — Dual anonymity & routing state machine
+  - Modes: `Direct`, `Tor`, `WireGuard`, `TorOverWireGuard`
+  - **Fail-closed kill-switch** (blocks non-local traffic with HTTP `403` when Tor/VPN is disconnected)
+  - **`.onion` leak guard** (blocks `.onion` outside Tor modes so DNS never leaks)
+  - **First-party Tor circuit isolation** & **Tor Standard / Safer / Safest** presets
+  - **BYO WireGuard `.conf` validator** (never stores or logs `PrivateKey` / `PresharedKey`)
+  - Reserved Cargo feature flags: `tor-arti` (`arti-client`) & `vpn-wireguard` (`boringtun`)
+- **`crates/aegis-proxy`** — Live Tokio loopback HTTP/1.x + HTTPS `CONNECT` proxy server
+  - Bounded concurrency, header/connect timeouts, graceful shutdown, lock-free `ProxyStats`
+  - Real **RFC 1928 `Socks5Connector`** with remote DNS (`ATYP=0x03`) so `.onion` & hostname lookups never leak locally
+  - Injects `Sec-GPC: 1` & `DNT: 1`, scrubs hop-by-hop headers, blocks ads/trackers via `adblock-rust`, upgrades HTTP → HTTPS (`308`) with tracking-param stripping
 - **`crates/fluxdl-browser`** — Multi-tab desktop browser (`tao` + `wry` / WebView2 on Windows)
   - Multi-tab management with session restore & reopen closed tab (`Ctrl+Shift+T`)
   - Private / Incognito tabs (`Ctrl+Shift+N`) with isolated storage & zero history logging
-  - Brave-style Shields badge, live Bookmarks Bar, Reader Mode (`📖`), Find in Page (`Ctrl+F`), and address-bar autocomplete
-  - WebView2 network-level ad/tracker blocking (`ICoreWebView2::add_WebResourceRequested`)
+  - Brave-style Shields badge, **`DIRECT` / `TOR` / `VPN` / `TOR+VPN`** routing pill, **`fluxdl://network`** control center, live Bookmarks Bar, Reader Mode (`📖`), Find in Page (`Ctrl+F`), and address-bar autocomplete
+  - Every tab routes through the live `aegis-proxy` loopback server (`with_proxy_config`) + WebView2 network-level ad/tracker blocking (`ICoreWebView2::add_WebResourceRequested`)
   - Persistent local profile, bookmarks, history, and settings (`browser_data.json`)
   - Account page (`fluxdl://login`) supporting Google OAuth 2.0 + PKCE (Desktop App Client ID) and local profiles
   - Auto-starts `fluxdl.exe` in the background and forwards `magnet:`, `.torrent`, FTP, HTTP downloads, and **`⚡` Fast Video** requests

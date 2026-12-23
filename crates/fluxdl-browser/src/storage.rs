@@ -113,6 +113,8 @@ pub struct BrowserData {
     pub profile: Option<UserProfile>,
     #[serde(default)]
     pub open_tabs: Vec<String>,
+    #[serde(default)]
+    pub network: aegis_network::NetworkPolicy,
 }
 
 impl Default for BrowserData {
@@ -125,6 +127,7 @@ impl Default for BrowserData {
             totals: PrivacyTotals::default(),
             profile: None,
             open_tabs: Vec::new(),
+            network: aegis_network::NetworkPolicy::default(),
         }
     }
 }
@@ -357,6 +360,12 @@ impl BrowserStore {
     #[cfg(any(feature = "gui", test))]
     pub fn set_open_tabs(&mut self, tabs: Vec<String>) {
         self.data.open_tabs = tabs;
+        let _ = self.save();
+    }
+
+    #[cfg(feature = "gui")]
+    pub fn save_network_policy(&mut self, policy: aegis_network::NetworkPolicy) {
+        self.data.network = policy;
         let _ = self.save();
     }
 

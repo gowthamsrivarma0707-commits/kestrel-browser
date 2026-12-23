@@ -143,15 +143,21 @@ mod gui {
     use super::*;
     use crate::shields_bridge::{
         is_internal_page, BrowserAction, INTERNAL_BOOKMARKS, INTERNAL_HISTORY, INTERNAL_LOGIN,
-        INTERNAL_NEWTAB, INTERNAL_SETTINGS,
+        INTERNAL_NETWORK, INTERNAL_NEWTAB, INTERNAL_SETTINGS,
     };
     use crate::storage::{SearchEngine, UserProfile};
+    use aegis_network::{
+        validate_wireguard_conf, NetworkController, NetworkPolicy, RoutingMode, TorSecurityLevel,
+        TransportHealth,
+    };
+    use aegis_proxy::{start_proxy, ProxyConfig, ProxyHandle, TransportRouter};
     use chrono::Utc;
     use fluxdl_core::types::{AddLinkRequest, AddMode};
     use serde::Deserialize;
     use std::cell::RefCell;
     use std::net::{SocketAddr, TcpStream};
     use std::rc::Rc;
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
     use tao::{
         dpi::{LogicalPosition, LogicalSize},
@@ -159,7 +165,58 @@ mod gui {
         event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
         window::{Window, WindowBuilder},
     };
-    use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+    use wry::{
+        NewWindowResponse, PageLoadEvent, ProxyConfig as WryProxyConfig, ProxyEndpoint, Rect,
+        WebContext, WebView, WebViewBuilder,
+    };
+
+    struct AegisRuntime {
+        _rt: tokio::runtime::Runtime,
+        handle: ProxyHandle,
+        net_ctrl: Arc<tokio::sync::RwLock<NetworkController>>,
+        health: Mutex<TransportHealth>,
+        wg_msg: Mutex<Option<(bool, String)>>,
+    }
+
+    static AEGIS: OnceLock<AegisRuntime> = OnceLock::new();
+
+    fn start_aegis_runtime(initial_policy: NetworkPolicy) -> Option<u16> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .ok()?;
+
+        let mut nc = NetworkController::new(initial_policy);
+        let initial_health = nc.refresh_health();
+        let net_ctrl = Arc::new(tokio::sync::RwLock::new(nc));
+        let router = TransportRouter::new(Arc::clone(&net_ctrl));
+
+        let cache = AppConfig::cache_dir()
+            .map(|d| d.join("adblock.bin"))
+            .unwrap_or_else(|_| std::path::PathBuf::from("adblock.bin"));
+        let shields = Arc::new(tokio::sync::RwLock::new(ShieldsEngine::load_or_baseline(&cache)));
+
+        let handle = rt
+            .block_on(start_proxy(
+                ProxyConfig {
+                    bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                    ..Default::default()
+                },
+                router,
+                shields,
+            ))
+            .ok()?;
+        let port = handle.port();
+        let _ = AEGIS.set(AegisRuntime {
+            _rt: rt,
+            handle,
+            net_ctrl,
+            health: Mutex::new(initial_health),
+            wg_msg: Mutex::new(None),
+        });
+        Some(port)
+    }
 
     const TOOLBAR_HEIGHT: f64 = 114.0;
     const KESTREL_ICON_RGBA: &[u8] = include_bytes!("../assets/kestrel_64.rgba");
@@ -315,6 +372,15 @@ mod gui {
         GoogleSignInDone(UserProfile),
         LocalSignIn { name: String, email: String },
         SignOut,
+        UpdateNetwork {
+            mode: RoutingMode,
+            kill_switch: bool,
+            tor_level: TorSecurityLevel,
+            tor_socks_addr: String,
+            wg_socks_addr: String,
+        },
+        ProbeNetwork,
+        ValidateWireGuard(String),
         TitleChanged { tab_id: u64, title: String },
         PageFinished { tab_id: u64, url: String },
         DownloadCompleted { ok: bool, name: String },
@@ -368,6 +434,16 @@ mod gui {
         GoogleSignIn { client_id: String },
         LocalSignIn { name: String, email: String },
         SignOut,
+        UpdateNetwork {
+            mode: RoutingMode,
+            kill_switch: bool,
+            tor_level: TorSecurityLevel,
+            tor_socks_addr: String,
+            #[serde(default)]
+            wg_socks_addr: String,
+        },
+        ProbeNetwork,
+        ValidateWg { conf: String },
     }
 
     struct Tab {
@@ -407,6 +483,7 @@ mod gui {
             INTERNAL_HISTORY => (pages::HISTORY_HTML, "History"),
             INTERNAL_SETTINGS => (pages::SETTINGS_HTML, "Settings"),
             INTERNAL_LOGIN => (pages::LOGIN_HTML, "Account"),
+            INTERNAL_NETWORK => (pages::NETWORK_HTML, "Network & Anonymity"),
             _ => (pages::NEWTAB_HTML, "New Tab"),
         }
     }
@@ -418,6 +495,29 @@ mod gui {
         }
         let mut hosts: Vec<String> = store.data.disabled_shield_hosts.iter().cloned().collect();
         hosts.sort();
+        let (proxy_addr, proxy_stats, net_health, kill_tripped, wg_message) =
+            if let Some(aegis) = AEGIS.get() {
+                let tripped = aegis
+                    .net_ctrl
+                    .try_read()
+                    .map(|n| n.is_kill_switch_tripped())
+                    .unwrap_or(false);
+                let health = aegis.health.lock().map(|h| *h).unwrap_or_default();
+                let wg = aegis
+                    .wg_msg
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.as_ref().map(|(ok, text)| serde_json::json!({ "ok": ok, "text": text })));
+                (
+                    Some(aegis.handle.local_addr().to_string()),
+                    Some(aegis.handle.stats()),
+                    Some(health),
+                    tripped,
+                    wg,
+                )
+            } else {
+                (None, None, None, false, None)
+            };
         let payload = serde_json::json!({
             "bookmarks": store.data.bookmarks,
             "history": store.data.history,
@@ -427,6 +527,12 @@ mod gui {
             "globalEnabled": ctrl.global_enabled(),
             "ruleCount": ctrl.rule_count(),
             "profile": store.data.profile,
+            "network": store.data.network,
+            "proxyAddr": proxy_addr,
+            "proxyStats": proxy_stats,
+            "netHealth": net_health,
+            "killSwitchTripped": kill_tripped,
+            "wgMessage": wg_message,
         });
         if let Ok(json) = serde_json::to_string(&payload) {
             let js = format!("window.fluxdlPage && window.fluxdlPage.render({json});");
@@ -479,6 +585,16 @@ mod gui {
             })
             .collect();
 
+        let (net_label, kill_tripped) = if let Some(aegis) = AEGIS.get() {
+            if let Ok(nc) = aegis.net_ctrl.try_read() {
+                (nc.policy.mode.label().to_string(), nc.is_kill_switch_tripped())
+            } else {
+                (store.data.network.mode.label().to_string(), false)
+            }
+        } else {
+            (store.data.network.mode.label().to_string(), false)
+        };
+
         let mut payload = serde_json::json!({
             "tabs": tab_list,
             "bookmarks": store.data.bookmarks,
@@ -490,6 +606,8 @@ mod gui {
             "bookmarked": bookmarked,
             "incognito": active.map(|t| t.incognito).unwrap_or(false),
             "profile": store.data.profile,
+            "netLabel": net_label,
+            "killSwitchTripped": kill_tripped,
         });
         if let Some((msg, warn)) = toast {
             payload["toast"] = serde_json::Value::String(msg.to_string());
@@ -731,6 +849,14 @@ mod gui {
         } else {
             WebViewBuilder::new_with_web_context(web_context)
         };
+        let base_builder = if let Some(aegis) = AEGIS.get() {
+            base_builder.with_proxy_config(WryProxyConfig::Http(ProxyEndpoint {
+                host: "127.0.0.1".to_string(),
+                port: aegis.handle.port().to_string(),
+            }))
+        } else {
+            base_builder
+        };
         let builder = base_builder
             .with_bounds(bounds)
             .with_visible(visible)
@@ -798,6 +924,21 @@ mod gui {
                         BrowserEvent::LocalSignIn { name, email }
                     }
                     PageMsg::SignOut => BrowserEvent::SignOut,
+                    PageMsg::UpdateNetwork {
+                        mode,
+                        kill_switch,
+                        tor_level,
+                        tor_socks_addr,
+                        wg_socks_addr,
+                    } => BrowserEvent::UpdateNetwork {
+                        mode,
+                        kill_switch,
+                        tor_level,
+                        tor_socks_addr,
+                        wg_socks_addr,
+                    },
+                    PageMsg::ProbeNetwork => BrowserEvent::ProbeNetwork,
+                    PageMsg::ValidateWg { conf } => BrowserEvent::ValidateWireGuard(conf),
                     PageMsg::Shortcut { .. } => unreachable!(),
                 };
                 let _ = proxy_ipc.send_event(ev);
@@ -1073,6 +1214,7 @@ mod gui {
         let mut web_context = WebContext::new(Some(profile_dir));
 
         let store = Rc::new(RefCell::new(load_store()));
+        let _proxy_port = start_aegis_runtime(store.borrow().data.network.clone());
         let ctrl = Rc::new(RefCell::new(load_controller(&store.borrow())));
 
         let event_loop = EventLoopBuilder::<BrowserEvent>::with_user_event().build();
@@ -1729,6 +1871,92 @@ mod gui {
                             }
                             toast = Some(("Signed out".to_string(), false));
                         }
+                        BrowserEvent::UpdateNetwork {
+                            mode,
+                            kill_switch,
+                            tor_level,
+                            tor_socks_addr,
+                            wg_socks_addr,
+                        } => {
+                            let wg_opt = {
+                                let t = wg_socks_addr.trim();
+                                if t.is_empty() { None } else { Some(t.to_string()) }
+                            };
+                            let mut next_policy = store.borrow().data.network.clone();
+                            next_policy.mode = mode;
+                            next_policy.kill_switch = kill_switch;
+                            next_policy.tor_level = tor_level;
+                            next_policy.tor_socks_addr = tor_socks_addr.trim().to_string();
+                            next_policy.wg_socks_addr = wg_opt;
+                            store.borrow_mut().save_network_policy(next_policy.clone());
+
+                            if let Some(aegis) = AEGIS.get() {
+                                let mut nc = aegis.net_ctrl.blocking_write();
+                                nc.policy = next_policy;
+                                let h = nc.refresh_health();
+                                if let Ok(mut guard) = aegis.health.lock() {
+                                    *guard = h;
+                                }
+                                let msg = if nc.is_kill_switch_tripped() {
+                                    (format!("{} — kill-switch ACTIVE (blocking leaks)", nc.policy.mode.label()), true)
+                                } else {
+                                    (format!("Routing set to {}", nc.policy.mode.label()), false)
+                                };
+                                toast = Some(msg);
+                            }
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                        }
+                        BrowserEvent::ProbeNetwork => {
+                            if let Some(aegis) = AEGIS.get() {
+                                let h = aegis.net_ctrl.blocking_write().refresh_health();
+                                if let Ok(mut guard) = aegis.health.lock() {
+                                    *guard = h;
+                                }
+                                toast = Some((
+                                    format!(
+                                        "Tor: {} · VPN: {}",
+                                        if h.tor_connected { "OK" } else { "offline" },
+                                        if h.wireguard_connected { "OK" } else { "offline" }
+                                    ),
+                                    false,
+                                ));
+                            }
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                        }
+                        BrowserEvent::ValidateWireGuard(conf) => {
+                            match validate_wireguard_conf(&conf) {
+                                Ok(summary) => {
+                                    let text = format!(
+                                        "Valid! Address {} · Endpoint {} · {} peer(s)",
+                                        summary.address, summary.endpoint, summary.peer_count
+                                    );
+                                    let mut next = store.borrow().data.network.clone();
+                                    next.wg_endpoint_label = Some(summary.endpoint);
+                                    store.borrow_mut().save_network_policy(next);
+                                    if let Some(aegis) = AEGIS.get() {
+                                        if let Ok(mut m) = aegis.wg_msg.lock() {
+                                            *m = Some((true, text.clone()));
+                                        }
+                                    }
+                                    toast = Some(("WireGuard config valid".to_string(), false));
+                                }
+                                Err(e) => {
+                                    if let Some(aegis) = AEGIS.get() {
+                                        if let Ok(mut m) = aegis.wg_msg.lock() {
+                                            *m = Some((false, e.to_string()));
+                                        }
+                                    }
+                                    toast = Some(("Invalid WireGuard config".to_string(), true));
+                                }
+                            }
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                        }
                         BrowserEvent::TitleChanged { tab_id, title } => {
                             if let Some(tab) = tabs.iter_mut().find(|t| t.id == tab_id) {
                                 if !title.trim().is_empty() {
@@ -1804,6 +2032,9 @@ mod gui {
                 } => {
                     save_session(&tabs, &store);
                     let _ = store.borrow().save();
+                    if let Some(aegis) = AEGIS.get() {
+                        aegis.handle.shutdown();
+                    }
                     *control_flow = ControlFlow::Exit;
                 }
                 _ => {}
