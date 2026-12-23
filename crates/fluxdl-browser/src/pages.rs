@@ -356,134 +356,605 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Settings</title>
 <style>
-  :root { --bg: #09090d; --card: rgba(24,24,32,0.85); --border: rgba(255,255,255,0.10); --text: #fafafa; --muted: #a1a1aa; --accent: #f97316; }
+  :root {
+    --bg: #0b0d12;
+    --sidebar: #11141b;
+    --card: #161922;
+    --border: rgba(255,255,255,0.09);
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --accent: #fb542b;
+    --ok: #22c55e;
+  }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; background: var(--bg); color: var(--text); padding: 32px 20px; }
-  .wrap { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
-  h1 { font-size: 26px; }
-  .card { padding: 18px; border-radius: 14px; background: var(--card); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 14px; }
-  .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-  .lbl { font-size: 14px; font-weight: 600; }
-  .desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  select { padding: 8px 12px; border-radius: 9px; border: 1px solid var(--border); background: #111118; color: var(--text); }
-  input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
-  button { padding: 8px 14px; border-radius: 9px; border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer; }
-  button:hover { border-color: rgba(249,115,22,0.5); color: #fdba74; }
-  .status { font-size: 12px; color: #86efac; }
-  .allowlist { font-size: 12px; color: var(--muted); }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    background: var(--bg); color: var(--text); min-height: 100vh;
+    display: flex;
+  }
+  .sidebar {
+    width: 240px; flex: 0 0 240px; background: var(--sidebar);
+    border-right: 1px solid var(--border); padding: 20px 14px;
+    position: sticky; top: 0; height: 100vh; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .brand { font-size: 16px; font-weight: 700; padding: 4px 10px 12px; color: #fff; display: flex; align-items: center; gap: 8px; }
+  .brand span { color: var(--accent); }
+  .search-box {
+    width: 100%; padding: 8px 11px; border-radius: 9px; margin-bottom: 10px;
+    border: 1px solid var(--border); background: #0c0e14; color: var(--text);
+    font-size: 12.5px; outline: none;
+  }
+  .search-box:focus { border-color: rgba(251,84,43,0.6); }
+  .nav-btn {
+    display: flex; align-items: center; gap: 9px; width: 100%;
+    padding: 9px 11px; border-radius: 9px; border: none;
+    background: transparent; color: var(--muted); font-size: 13px; font-weight: 500;
+    cursor: pointer; text-align: left; transition: background 110ms ease, color 110ms ease;
+  }
+  .nav-btn:hover { background: rgba(255,255,255,0.05); color: var(--text); }
+  .nav-btn.active { background: rgba(251,84,43,0.16); color: #fdba74; font-weight: 600; }
+  .nav-btn svg { width: 16px; height: 16px; flex: 0 0 auto; }
+
+  .main {
+    flex: 1; padding: 28px 34px 60px; max-width: 860px;
+    display: flex; flex-direction: column; gap: 18px;
+  }
+  .topbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  h1 { font-size: 24px; letter-spacing: -0.02em; }
+  .status { font-size: 12px; color: #86efac; min-height: 16px; }
+  .section { display: flex; flex-direction: column; gap: 12px; }
+  .section.hidden { display: none; }
+  .sec-title { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); padding-left: 2px; margin-top: 6px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 14px; overflow: hidden;
+  }
+  .row {
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    padding: 15px 18px; border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  }
+  .row:last-child { border-bottom: none; }
+  .row.col { flex-direction: column; align-items: stretch; gap: 8px; }
+  .row.match-hidden { display: none; }
+  .lbl { font-size: 13.5px; font-weight: 600; }
+  .desc { font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.4; }
+  input[type="text"], select {
+    padding: 8px 11px; border-radius: 8px; border: 1px solid var(--border);
+    background: #0d1016; color: var(--text); font-size: 12.5px; outline: none; min-width: 190px;
+  }
+  input[type="text"]:focus, select:focus { border-color: rgba(251,84,43,0.6); }
+
+  /* Toggle switch */
+  .switch { position: relative; width: 40px; height: 22px; flex: 0 0 40px; display: inline-block; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; border-radius: 999px; cursor: pointer;
+    background: rgba(255,255,255,0.16); transition: background 150ms ease;
+  }
+  .slider::before {
+    content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px;
+    border-radius: 50%; background: #fff; transition: transform 150ms ease;
+  }
+  .switch input:checked + .slider { background: var(--accent); }
+  .switch input:checked + .slider::before { transform: translateX(18px); }
+
+  button.btn {
+    padding: 7px 13px; border-radius: 8px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.04); color: var(--text); cursor: pointer;
+    font-size: 12.5px; font-weight: 500;
+  }
+  button.btn:hover { border-color: rgba(251,84,43,0.55); color: #fdba74; }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.btn.primary:hover { filter: brightness(1.08); color: #fff; }
+  button.btn.danger { border-color: rgba(239,68,68,0.45); color: #fca5a5; }
+  button.btn.danger:hover { background: rgba(239,68,68,0.15); }
+
+  .shortcuts { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .shortcuts td { padding: 9px 18px; border-bottom: 1px solid var(--border); }
+  .shortcuts tr:last-child td { border-bottom: none; }
+  .shortcuts td:first-child { width: 190px; }
+  kbd {
+    display: inline-block; padding: 2px 7px; border-radius: 6px;
+    background: #0d1016; border: 1px solid rgba(255,255,255,0.16);
+    font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: #e5e7eb;
+  }
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    background: rgba(34,197,94,0.16); color: #86efac;
+  }
+  .badge.off { background: rgba(255,255,255,0.08); color: var(--muted); }
+  @media (max-width: 720px) {
+    body { flex-direction: column; }
+    .sidebar { width: 100%; height: auto; position: static; flex-direction: row; flex-wrap: wrap; border-right: none; border-bottom: 1px solid var(--border); }
+    .main { padding: 18px 16px 40px; }
+  }
 </style>
 </head>
 <body>
-  <div class="wrap">
-    <h1>Settings</h1>
-    <div class="card">
-      <div class="row">
-        <div>
-          <div class="lbl">Default Search Engine</div>
-          <div class="desc">Used when typing queries in the address bar.</div>
-        </div>
-        <select id="searchEngine">
-          <option value="brave">Brave Search</option>
-          <option value="duck_duck_go">DuckDuckGo</option>
-          <option value="google">Google</option>
-          <option value="startpage">Startpage</option>
-        </select>
-      </div>
-      <div class="row">
-        <div>
-          <div class="lbl">FluxDL Shields (Global)</div>
-          <div class="desc">Network-level ad/tracker blocking, HTTPS-first upgrade, and URL tracker stripping.</div>
-        </div>
-        <input type="checkbox" id="blockAdsGlobally" />
-      </div>
-      <div class="row">
-        <div>
-          <div class="lbl">Route Downloads to FluxDL Daemon</div>
-          <div class="desc">Forward browser downloads automatically when fluxdl-daemon is running.</div>
-        </div>
-        <input type="checkbox" id="interceptDownloads" />
-      </div>
-      <div class="row" style="flex-direction:column; align-items:stretch; gap:6px;">
-        <div>
-          <div class="lbl">Google OAuth Client ID (Desktop App)</div>
-          <div class="desc">Optional. Used for "Continue with Google" on <code>fluxdl://login</code> (OAuth 2.0 + PKCE).</div>
-        </div>
-        <input id="googleClientId" placeholder="123456-abc.apps.googleusercontent.com" style="padding:8px 12px;border-radius:9px;border:1px solid var(--border);background:#111118;color:var(--text);outline:none;" />
-      </div>
-    </div>
-    <div class="card">
-      <div class="row">
-        <div>
-          <div class="lbl">Adblock Filter Lists (Brave / EasyList)</div>
-          <div class="desc" id="rulesCountText">Baseline rules loaded. Click Update to fetch EasyList, EasyPrivacy &amp; Peter Lowe.</div>
-        </div>
-        <button id="updateFiltersBtn">Update Lists</button>
-      </div>
-      <div class="row">
-        <div>
-          <div class="lbl">Shields Allowlist</div>
-          <div class="desc allowlist" id="allowlistText">No sites allowlisted.</div>
-        </div>
-        <button id="resetAllowlistBtn">Reset Allowlist</button>
-      </div>
-      <div class="row">
-        <div>
-          <div class="lbl">Browsing History</div>
-          <div class="desc">Remove all saved visited URLs from this profile.</div>
-        </div>
-        <button id="clearHistoryBtn">Clear History</button>
-      </div>
+  <aside class="sidebar">
+    <div class="brand"><span>&#9679;</span> Kestrel Settings</div>
+    <input class="search-box" id="settingsSearch" placeholder="Search settings..." />
+    <button class="nav-btn active" data-sec="general">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 1v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72 1.42 1.42M1 12h2m18 0h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
+      <span>General &amp; Startup</span>
+    </button>
+    <button class="nav-btn" data-sec="shields">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z"/></svg>
+      <span>Shields &amp; Adblock</span>
+    </button>
+    <button class="nav-btn" data-sec="network">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+      <span>Tor, VPN &amp; Proxy</span>
+    </button>
+    <button class="nav-btn" data-sec="privacy">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      <span>Privacy &amp; Data</span>
+    </button>
+    <button class="nav-btn" data-sec="downloads">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      <span>Downloads (FluxDL)</span>
+    </button>
+    <button class="nav-btn" data-sec="account">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+      <span>Account &amp; Google</span>
+    </button>
+    <button class="nav-btn" data-sec="shortcuts">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
+      <span>Shortcuts &amp; About</span>
+    </button>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <h1 id="pageTitle">General &amp; Startup</h1>
       <div class="status" id="savedStatus"></div>
     </div>
-    <div class="card">
-      <div class="lbl">Keyboard Shortcuts</div>
-      <div class="desc">
-        Ctrl+T New tab &middot; Ctrl+Shift+N Private tab &middot; Ctrl+Shift+T Reopen tab &middot; Ctrl+W Close tab<br/>
-        Ctrl+Tab Next tab &middot; Ctrl+L Address bar &middot; Ctrl+F Find &middot; Ctrl+R / F5 Reload<br/>
-        Ctrl+D Bookmark &middot; Ctrl+H History &middot; Ctrl+B Bookmarks &middot; Ctrl+J Downloads
+
+    <!-- GENERAL -->
+    <section class="section" id="sec-general">
+      <div class="card">
+        <div class="row">
+          <div>
+            <div class="lbl">Default Search Engine</div>
+            <div class="desc">Used when typing search queries in the address bar or New Tab.</div>
+          </div>
+          <select id="searchEngine">
+            <option value="brave">Brave Search</option>
+            <option value="duck_duck_go">DuckDuckGo</option>
+            <option value="google">Google</option>
+            <option value="startpage">Startpage</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Show Bookmarks Bar</div>
+            <div class="desc">Display saved quick-access bookmarks right below the address bar.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="showBookmarksBar" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Restore Previous Tabs on Startup</div>
+            <div class="desc">Automatically reopen your non-private tabs when Kestrel launches.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="restoreSession" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Custom Home URL</div>
+            <div class="desc">Optional URL for home/reference (leave blank for Kestrel New Tab).</div>
+          </div>
+          <input type="text" id="homeUrl" placeholder="fluxdl://newtab" />
+        </div>
       </div>
-    </div>
-  </div>
+    </section>
+
+    <!-- SHIELDS -->
+    <section class="section hidden" id="sec-shields">
+      <div class="card">
+        <div class="row">
+          <div>
+            <div class="lbl">Shields Global Protection</div>
+            <div class="desc">Master switch for EasyList network ad/tracker blocking and cosmetic hiding.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="blockAdsGlobally" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">HTTPS-First Upgrades</div>
+            <div class="desc">Automatically upgrade public HTTP connections to encrypted HTTPS (exempts localhost &amp; .onion).</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="httpsUpgrade" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Strip Tracking Params &amp; Debounce Redirects</div>
+            <div class="desc">Remove utm_*, fbclid, gclid, si and unwrap google.com/url, l.facebook.com redirect trackers.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="stripTrackers" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Anti-Fingerprinting Farbling</div>
+            <div class="desc">Deterministic per-origin noise for Canvas 2D, AudioBuffer, and WebGL renderer masking.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="fingerprintFarbling" /><span class="slider"></span></label>
+        </div>
+      </div>
+      <div class="card">
+        <div class="row">
+          <div>
+            <div class="lbl">Filter Lists (EasyList + EasyPrivacy + Peter Lowe)</div>
+            <div class="desc" id="rulesCountText">Checking active rules...</div>
+          </div>
+          <button class="btn primary" id="updateFiltersBtn">Update Filter Lists</button>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Per-Site Shields Allowlist</div>
+            <div class="desc" id="allowlistText">No sites allowlisted.</div>
+          </div>
+          <button class="btn" id="resetAllowlistBtn">Reset Allowlist</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- NETWORK -->
+    <section class="section hidden" id="sec-network">
+      <div class="card">
+        <div class="row">
+          <div>
+            <div class="lbl">Active Routing Mode</div>
+            <div class="desc" id="netHealthText">Checking Tor / WireGuard SOCKS5 reachability...</div>
+          </div>
+          <select id="routingMode">
+            <option value="direct">Direct (.onion blocked)</option>
+            <option value="tor">Tor (SOCKS5 remote DNS)</option>
+            <option value="wire_guard">WireGuard VPN (BYO)</option>
+            <option value="tor_over_wire_guard">Tor + WireGuard (Double Hop)</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Fail-Closed Kill-Switch</div>
+            <div class="desc">Block all non-local traffic (HTTP 403) if Tor or WireGuard drops — never falls back to Direct.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="killSwitch" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Tor Security Level</div>
+            <div class="desc">Safest enforces strict fingerprinting protection &amp; script blocking preset.</div>
+          </div>
+          <select id="torLevel">
+            <option value="standard">Standard</option>
+            <option value="safer">Safer</option>
+            <option value="safest">Safest</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Tor SOCKS5 Address</div>
+            <div class="desc">Default: 127.0.0.1:9050 (tor.exe) or 127.0.0.1:9150 (Tor Browser).</div>
+          </div>
+          <input type="text" id="torSocks" placeholder="127.0.0.1:9050" />
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">WireGuard SOCKS5 Address</div>
+            <div class="desc">Optional local SOCKS5 bridge (Mullvad, gluetun, self-hosted).</div>
+          </div>
+          <input type="text" id="wgSocks" placeholder="127.0.0.1:1080" />
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Full Network &amp; WireGuard .conf Center</div>
+            <div class="desc" id="proxyAddrText">Validate BYO WireGuard configs &amp; inspect live proxy stats.</div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button class="btn" id="probeNetBtn">Re-check Health</button>
+            <button class="btn primary" id="openNetworkBtn">Open Tor / VPN Hub</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PRIVACY -->
+    <section class="section hidden" id="sec-privacy">
+      <div class="card">
+        <div class="row">
+          <div>
+            <div class="lbl">Send Privacy Headers (Sec-GPC &amp; DNT)</div>
+            <div class="desc">Attach Sec-GPC: 1 and DNT: 1 on HTTP requests routed through aegis-proxy.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="sendPrivacyHeaders" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Clear History on Exit</div>
+            <div class="desc">Automatically wipe saved browsing history every time you close Kestrel.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="clearHistoryOnExit" /><span class="slider"></span></label>
+        </div>
+      </div>
+      <div class="card">
+        <div class="row">
+          <div>
+            <div class="lbl">Browsing History</div>
+            <div class="desc" id="historyCountText">0 saved entries.</div>
+          </div>
+          <button class="btn danger" id="clearHistoryBtn">Clear History</button>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Lifetime Privacy Totals</div>
+            <div class="desc" id="totalsText">0 blocked · 0 HTTPS upgrades · 0 trackers stripped</div>
+          </div>
+          <button class="btn" id="resetTotalsBtn">Reset Counters</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- DOWNLOADS -->
+    <section class="section hidden" id="sec-downloads">
+      <div class="card">
+        <div class="row">
+          <div>
+            <div class="lbl">Route Downloads to FluxDL Daemon</div>
+            <div class="desc">Automatically send HTTP, magnet:, .torrent, and FTP downloads to FluxDL.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="interceptDownloads" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Parallel HTTP Connections</div>
+            <div class="desc">Number of segmented streams per HTTP file download (more = faster on high-speed links).</div>
+          </div>
+          <select id="downloadConnections">
+            <option value="4">4 connections</option>
+            <option value="8">8 connections</option>
+            <option value="16">16 connections (default)</option>
+            <option value="32">32 connections (turbo)</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Video Acceleration Engine</div>
+            <div class="desc">Uses yt-dlp (--concurrent-fragments 8, --http-chunk-size 10M) + aria2c + ffmpeg merge.</div>
+          </div>
+          <button class="btn primary" id="openDownloadsBtn">Open FluxDL Downloads</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ACCOUNT -->
+    <section class="section hidden" id="sec-account">
+      <div class="card">
+        <div class="row">
+          <div>
+            <div class="lbl" id="acctTitle">Not Signed In</div>
+            <div class="desc" id="acctDesc">Sign in with Google (OAuth 2.0 + PKCE) or create a local profile.</div>
+          </div>
+          <button class="btn primary" id="openLoginBtn">Manage Account</button>
+        </div>
+        <div class="row col">
+          <div>
+            <div class="lbl">Google OAuth Client ID (Desktop App)</div>
+            <div class="desc">Optional. Used by "Continue with Google" on fluxdl://login (no client secret needed with PKCE).</div>
+          </div>
+          <input type="text" id="googleClientId" placeholder="123456-abc.apps.googleusercontent.com" style="width:100%" />
+        </div>
+      </div>
+    </section>
+
+    <!-- SHORTCUTS & ABOUT -->
+    <section class="section hidden" id="sec-shortcuts">
+      <div class="card">
+        <table class="shortcuts">
+          <tr><td><kbd>Ctrl</kbd> + <kbd>T</kbd></td><td>New tab</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd></td><td>New private (incognito) tab</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd></td><td>Reopen last closed tab</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>W</kbd></td><td>Close active tab</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Tab</kbd></td><td>Switch to next tab</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>L</kbd></td><td>Focus address bar (with autocomplete)</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>F</kbd></td><td>Find in page</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>R</kbd> / <kbd>F5</kbd></td><td>Reload page</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>D</kbd></td><td>Bookmark / unbookmark current page</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>B</kbd></td><td>Open Bookmarks</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>H</kbd></td><td>Open History</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>J</kbd></td><td>Open FluxDL Downloads</td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <div class="row">
+          <div>
+            <div class="lbl">Kestrel &times; Aegis v0.2.0</div>
+            <div class="desc">Rust + WebView2 + adblock-rust (EasyList/EasyPrivacy/Peter Lowe) + Tokio HTTP/CONNECT/SOCKS5 proxy + FluxDL (HTTP/FTP/yt-dlp/aria2c/BitTorrent).</div>
+          </div>
+          <button class="btn danger" id="resetSettingsBtn">Reset All Settings</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
 <script>
   const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
-  function save() {
-    send({
-      type: "update_settings",
-      search_engine: document.getElementById("searchEngine").value,
-      block_ads_globally: document.getElementById("blockAdsGlobally").checked,
-      intercept_downloads: document.getElementById("interceptDownloads").checked,
-      google_client_id: document.getElementById("googleClientId").value.trim()
-    });
-    document.getElementById("savedStatus").textContent = "Saved.";
+  const titles = {
+    general: "General & Startup",
+    shields: "Shields & Adblock",
+    network: "Tor, VPN & Proxy",
+    privacy: "Privacy & Data",
+    downloads: "Downloads (FluxDL)",
+    account: "Account & Google",
+    shortcuts: "Shortcuts & About"
+  };
+
+  function showSection(sec) {
+    document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.sec === sec));
+    document.querySelectorAll(".section").forEach((s) => s.classList.toggle("hidden", s.id !== "sec-" + sec));
+    document.getElementById("pageTitle").textContent = titles[sec] || "Settings";
   }
-  document.getElementById("searchEngine").addEventListener("change", save);
-  document.getElementById("blockAdsGlobally").addEventListener("change", save);
-  document.getElementById("interceptDownloads").addEventListener("change", save);
-  document.getElementById("googleClientId").addEventListener("change", save);
-  document.getElementById("updateFiltersBtn").addEventListener("click", () => {
+
+  document.querySelectorAll(".nav-btn").forEach((btn) => {
+    btn.onclick = () => {
+      document.getElementById("settingsSearch").value = "";
+      document.querySelectorAll(".row").forEach((r) => r.classList.remove("match-hidden"));
+      showSection(btn.dataset.sec);
+    };
+  });
+
+  // Live settings search across all categories
+  document.getElementById("settingsSearch").addEventListener("input", (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    if (!q) {
+      document.querySelectorAll(".row").forEach((r) => r.classList.remove("match-hidden"));
+      const active = document.querySelector(".nav-btn.active");
+      showSection(active ? active.dataset.sec : "general");
+      return;
+    }
+    document.getElementById("pageTitle").textContent = "Search Results";
+    document.querySelectorAll(".section").forEach((sec) => {
+      let anyMatch = false;
+      sec.querySelectorAll(".row").forEach((row) => {
+        const match = row.textContent.toLowerCase().includes(q);
+        row.classList.toggle("match-hidden", !match);
+        if (match) anyMatch = true;
+      });
+      sec.classList.toggle("hidden", !anyMatch);
+    });
+  });
+
+  let saveTimer = null;
+  function saveSettings() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      send({
+        type: "update_settings",
+        search_engine: document.getElementById("searchEngine").value,
+        block_ads_globally: document.getElementById("blockAdsGlobally").checked,
+        https_upgrade: document.getElementById("httpsUpgrade").checked,
+        strip_trackers: document.getElementById("stripTrackers").checked,
+        fingerprint_farbling: document.getElementById("fingerprintFarbling").checked,
+        send_privacy_headers: document.getElementById("sendPrivacyHeaders").checked,
+        restore_session: document.getElementById("restoreSession").checked,
+        show_bookmarks_bar: document.getElementById("showBookmarksBar").checked,
+        clear_history_on_exit: document.getElementById("clearHistoryOnExit").checked,
+        intercept_downloads: document.getElementById("interceptDownloads").checked,
+        download_connections: Number(document.getElementById("downloadConnections").value) || 16,
+        home_url: document.getElementById("homeUrl").value.trim(),
+        google_client_id: document.getElementById("googleClientId").value.trim()
+      });
+      document.getElementById("savedStatus").textContent = "Saved.";
+      setTimeout(() => { document.getElementById("savedStatus").textContent = ""; }, 2000);
+    }, 80);
+  }
+
+  function saveNetwork() {
+    send({
+      type: "update_network",
+      mode: document.getElementById("routingMode").value,
+      kill_switch: document.getElementById("killSwitch").checked,
+      tor_level: document.getElementById("torLevel").value,
+      tor_socks_addr: document.getElementById("torSocks").value.trim() || "127.0.0.1:9050",
+      wg_socks_addr: document.getElementById("wgSocks").value.trim()
+    });
+    document.getElementById("savedStatus").textContent = "Network policy updated.";
+  }
+
+  [
+    "searchEngine","showBookmarksBar","restoreSession","homeUrl",
+    "blockAdsGlobally","httpsUpgrade","stripTrackers","fingerprintFarbling",
+    "sendPrivacyHeaders","clearHistoryOnExit",
+    "interceptDownloads","downloadConnections","googleClientId"
+  ].forEach((id) => {
+    document.getElementById(id).addEventListener("change", saveSettings);
+  });
+
+  ["routingMode","killSwitch","torLevel","torSocks","wgSocks"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", saveNetwork);
+  });
+
+  document.getElementById("updateFiltersBtn").onclick = () => {
     document.getElementById("savedStatus").textContent = "Downloading EasyList + EasyPrivacy + Peter Lowe...";
     send({ type: "update_filters" });
-  });
-  document.getElementById("resetAllowlistBtn").addEventListener("click", () => send({ type: "reset_allowlist" }));
-  document.getElementById("clearHistoryBtn").addEventListener("click", () => send({ type: "clear_history" }));
+  };
+  document.getElementById("resetAllowlistBtn").onclick = () => send({ type: "reset_allowlist" });
+  document.getElementById("clearHistoryBtn").onclick = () => send({ type: "clear_history" });
+  document.getElementById("resetTotalsBtn").onclick = () => send({ type: "reset_totals" });
+  document.getElementById("resetSettingsBtn").onclick = () => send({ type: "reset_settings" });
+  document.getElementById("probeNetBtn").onclick = () => send({ type: "probe_network" });
+  document.getElementById("openNetworkBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://network" });
+  document.getElementById("openDownloadsBtn").onclick = () => send({ type: "page_open_downloads" });
+  document.getElementById("openLoginBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://login" });
+
   window.fluxdlPage = {
     render(data) {
       if (data.settings) {
-        document.getElementById("searchEngine").value = data.settings.search_engine || "brave";
-        document.getElementById("blockAdsGlobally").checked = data.settings.block_ads_globally !== false;
-        document.getElementById("interceptDownloads").checked = data.settings.intercept_downloads !== false;
-        document.getElementById("googleClientId").value = data.settings.google_client_id || "";
+        const s = data.settings;
+        document.getElementById("searchEngine").value = s.search_engine || "brave";
+        document.getElementById("showBookmarksBar").checked = s.show_bookmarks_bar !== false;
+        document.getElementById("restoreSession").checked = s.restore_session !== false;
+        if (document.activeElement !== document.getElementById("homeUrl")) {
+          document.getElementById("homeUrl").value = s.home_url || "";
+        }
+        document.getElementById("blockAdsGlobally").checked = s.block_ads_globally !== false;
+        document.getElementById("httpsUpgrade").checked = s.https_upgrade !== false;
+        document.getElementById("stripTrackers").checked = s.strip_trackers !== false;
+        document.getElementById("fingerprintFarbling").checked = s.fingerprint_farbling !== false;
+        document.getElementById("sendPrivacyHeaders").checked = s.send_privacy_headers !== false;
+        document.getElementById("clearHistoryOnExit").checked = !!s.clear_history_on_exit;
+        document.getElementById("interceptDownloads").checked = s.intercept_downloads !== false;
+        document.getElementById("downloadConnections").value = String(s.download_connections || 16);
+        if (document.activeElement !== document.getElementById("googleClientId")) {
+          document.getElementById("googleClientId").value = s.google_client_id || "";
+        }
+      }
+      if (data.network) {
+        document.getElementById("routingMode").value = data.network.mode || "direct";
+        document.getElementById("killSwitch").checked = data.network.kill_switch !== false;
+        document.getElementById("torLevel").value = data.network.tor_level || "standard";
+        if (document.activeElement !== document.getElementById("torSocks")) {
+          document.getElementById("torSocks").value = data.network.tor_socks_addr || "127.0.0.1:9050";
+        }
+        if (document.activeElement !== document.getElementById("wgSocks")) {
+          document.getElementById("wgSocks").value = data.network.wg_socks_addr || "";
+        }
+      }
+      if (data.netHealth) {
+        const t = data.netHealth.tor_connected ? "Tor REACHABLE" : "Tor offline";
+        const w = data.netHealth.wireguard_connected ? "WireGuard REACHABLE" : "WireGuard offline";
+        document.getElementById("netHealthText").textContent = t + " · " + w;
+      }
+      if (data.proxyAddr) {
+        document.getElementById("proxyAddrText").textContent = "Live proxy: http://" + data.proxyAddr;
       }
       if (typeof data.ruleCount === "number") {
         document.getElementById("rulesCountText").textContent =
-          data.ruleCount.toLocaleString() + " active rules loaded (EasyList / EasyPrivacy / Baseline).";
+          data.ruleCount.toLocaleString() + " active rules loaded (EasyList / EasyPrivacy / Peter Lowe).";
       }
       const hosts = data.disabledHosts || [];
       document.getElementById("allowlistText").textContent = hosts.length
         ? "Shields OFF for: " + hosts.join(", ")
         : "No sites allowlisted.";
+      const hlen = Array.isArray(data.history) ? data.history.length : 0;
+      document.getElementById("historyCountText").textContent = hlen + " saved history entries.";
+      if (data.totals) {
+        document.getElementById("totalsText").textContent =
+          (data.totals.blocked_requests || 0) + " blocked · " +
+          (data.totals.upgraded_https || 0) + " HTTPS upgrades · " +
+          (data.totals.stripped_params || 0) + " trackers stripped";
+      }
+      if (data.profile) {
+        document.getElementById("acctTitle").textContent = data.profile.name + " (" + (data.profile.provider || "local") + ")";
+        document.getElementById("acctDesc").textContent = data.profile.email || "Local profile active.";
+      } else {
+        document.getElementById("acctTitle").textContent = "Not Signed In";
+        document.getElementById("acctDesc").textContent = "Sign in with Google (OAuth 2.0 + PKCE) or create a local profile.";
+      }
     }
   };
 </script>

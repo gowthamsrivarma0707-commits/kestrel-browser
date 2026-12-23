@@ -68,6 +68,22 @@ pub struct BrowserSettings {
     pub intercept_downloads: bool,
     #[serde(default = "default_true")]
     pub block_ads_globally: bool,
+    #[serde(default = "default_true")]
+    pub https_upgrade: bool,
+    #[serde(default = "default_true")]
+    pub strip_trackers: bool,
+    #[serde(default = "default_true")]
+    pub fingerprint_farbling: bool,
+    #[serde(default = "default_true")]
+    pub send_privacy_headers: bool,
+    #[serde(default = "default_true")]
+    pub restore_session: bool,
+    #[serde(default = "default_true")]
+    pub show_bookmarks_bar: bool,
+    #[serde(default)]
+    pub clear_history_on_exit: bool,
+    #[serde(default = "default_connections")]
+    pub download_connections: usize,
     #[serde(default)]
     pub home_url: Option<String>,
     #[serde(default)]
@@ -78,12 +94,24 @@ fn default_true() -> bool {
     true
 }
 
+fn default_connections() -> usize {
+    16
+}
+
 impl Default for BrowserSettings {
     fn default() -> Self {
         Self {
             search_engine: SearchEngine::Brave,
             intercept_downloads: true,
             block_ads_globally: true,
+            https_upgrade: true,
+            strip_trackers: true,
+            fingerprint_farbling: true,
+            send_privacy_headers: true,
+            restore_session: true,
+            show_bookmarks_bar: true,
+            clear_history_on_exit: false,
+            download_connections: 16,
             home_url: None,
             google_client_id: None,
         }
@@ -333,6 +361,18 @@ impl BrowserStore {
 
     pub fn add_blocked(&mut self, count: u64) {
         self.data.totals.blocked_requests += count;
+    }
+
+    #[cfg(feature = "gui")]
+    pub fn reset_privacy_totals(&mut self) {
+        self.data.totals = PrivacyTotals::default();
+        let _ = self.save();
+    }
+
+    #[cfg(feature = "gui")]
+    pub fn reset_settings_to_default(&mut self) {
+        self.data.settings = BrowserSettings::default();
+        let _ = self.save();
     }
 
     #[cfg(feature = "gui")]

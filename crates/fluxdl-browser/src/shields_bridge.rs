@@ -50,6 +50,9 @@ pub struct BrowserController {
     shields: Shields,
     search_engine: SearchEngine,
     global_enabled: bool,
+    https_upgrade: bool,
+    strip_trackers: bool,
+    fingerprint_farbling: bool,
 }
 
 impl BrowserController {
@@ -58,6 +61,9 @@ impl BrowserController {
             shields: Shields::new(engine),
             search_engine: SearchEngine::Brave,
             global_enabled: true,
+            https_upgrade: true,
+            strip_trackers: true,
+            fingerprint_farbling: true,
         }
     }
 
@@ -67,6 +73,17 @@ impl BrowserController {
 
     pub fn set_global_enabled(&mut self, enabled: bool) {
         self.global_enabled = enabled;
+    }
+
+    pub fn set_privacy_flags(
+        &mut self,
+        https_upgrade: bool,
+        strip_trackers: bool,
+        fingerprint_farbling: bool,
+    ) {
+        self.https_upgrade = https_upgrade;
+        self.strip_trackers = strip_trackers;
+        self.fingerprint_farbling = fingerprint_farbling;
     }
 
     #[cfg(feature = "gui")]
@@ -144,20 +161,31 @@ impl BrowserController {
         }
 
         let decision: NavigationDecision = self.shields.evaluate_navigation(&resolved);
+        let final_url = if !self.https_upgrade && decision.upgraded_https {
+            resolved.clone()
+        } else if !self.strip_trackers && decision.stripped_params > 0 {
+            resolved.clone()
+        } else {
+            decision.url
+        };
         if decision.blocked {
             return BrowserAction::BlockedByShields {
-                url: decision.url,
+                url: final_url,
                 reason: decision
                     .reason
                     .unwrap_or_else(|| "Blocked by FluxDL Shields".to_string()),
             };
         }
 
-        let injection_js = self.shields.injection_script_for(&decision.url);
+        let injection_js = if self.fingerprint_farbling {
+            self.shields.injection_script_for(&final_url)
+        } else {
+            String::new()
+        };
         BrowserAction::Navigate {
-            url: decision.url,
-            upgraded_https: decision.upgraded_https,
-            stripped_params: decision.stripped_params,
+            url: final_url,
+            upgraded_https: self.https_upgrade && decision.upgraded_https,
+            stripped_params: if self.strip_trackers { decision.stripped_params } else { 0 },
             injection_js,
         }
     }
@@ -197,7 +225,7 @@ impl BrowserController {
 
     #[cfg(feature = "gui")]
     pub fn injection_script_for(&self, raw_url: &str) -> String {
-        if !self.global_enabled {
+        if !self.global_enabled || !self.fingerprint_farbling {
             return String::new();
         }
         self.shields.injection_script_for(raw_url)

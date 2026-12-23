@@ -24,6 +24,11 @@ fn load_controller(store: &BrowserStore) -> BrowserController {
     let mut ctrl = BrowserController::new(ShieldsEngine::load_or_baseline(&cache));
     ctrl.set_search_engine(store.data.settings.search_engine);
     ctrl.set_global_enabled(store.data.settings.block_ads_globally);
+    ctrl.set_privacy_flags(
+        store.data.settings.https_upgrade,
+        store.data.settings.strip_trackers,
+        store.data.settings.fingerprint_farbling,
+    );
     ctrl.set_disabled_hosts(store.data.disabled_shield_hosts.iter());
     ctrl
 }
@@ -180,7 +185,15 @@ mod gui {
 
     static AEGIS: OnceLock<AegisRuntime> = OnceLock::new();
 
-    fn start_aegis_runtime(initial_policy: NetworkPolicy) -> Option<u16> {
+    fn default_true_flag() -> bool {
+        true
+    }
+
+    fn default_conns() -> usize {
+        16
+    }
+
+    fn start_aegis_runtime(initial_policy: NetworkPolicy, settings: &crate::storage::BrowserSettings) -> Option<u16> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -201,6 +214,9 @@ mod gui {
             .block_on(start_proxy(
                 ProxyConfig {
                     bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                    inject_privacy_headers: settings.send_privacy_headers,
+                    https_upgrade: settings.https_upgrade,
+                    block_ads: settings.block_ads_globally,
                     ..Default::default()
                 },
                 router,
@@ -219,7 +235,16 @@ mod gui {
     }
 
     const TOOLBAR_HEIGHT: f64 = 114.0;
+    const TOOLBAR_HEIGHT_NO_BM: f64 = 84.0;
     const KESTREL_ICON_RGBA: &[u8] = include_bytes!("../assets/kestrel_64.rgba");
+
+    fn current_toolbar_height(store: &BrowserStore) -> f64 {
+        if store.data.settings.show_bookmarks_bar {
+            TOOLBAR_HEIGHT
+        } else {
+            TOOLBAR_HEIGHT_NO_BM
+        }
+    }
 
     const SHORTCUT_GUARD_JS: &str = r#"(function(){
       if (window.__fluxdlShortcuts) return;
@@ -362,10 +387,21 @@ mod gui {
         RemoveHistory(String),
         ClearHistory,
         ResetAllowlist,
+        ResetTotals,
+        ResetSettings,
         UpdateSettings {
             search_engine: SearchEngine,
             block_ads_globally: bool,
+            https_upgrade: bool,
+            strip_trackers: bool,
+            fingerprint_farbling: bool,
+            send_privacy_headers: bool,
+            restore_session: bool,
+            show_bookmarks_bar: bool,
+            clear_history_on_exit: bool,
             intercept_downloads: bool,
+            download_connections: usize,
+            home_url: Option<String>,
             google_client_id: Option<String>,
         },
         GoogleSignIn { client_id: String },
@@ -423,11 +459,31 @@ mod gui {
         RemoveHistory { url: String },
         ClearHistory,
         ResetAllowlist,
+        ResetTotals,
+        ResetSettings,
         UpdateFilters,
         UpdateSettings {
             search_engine: SearchEngine,
             block_ads_globally: bool,
+            #[serde(default = "default_true_flag")]
+            https_upgrade: bool,
+            #[serde(default = "default_true_flag")]
+            strip_trackers: bool,
+            #[serde(default = "default_true_flag")]
+            fingerprint_farbling: bool,
+            #[serde(default = "default_true_flag")]
+            send_privacy_headers: bool,
+            #[serde(default = "default_true_flag")]
+            restore_session: bool,
+            #[serde(default = "default_true_flag")]
+            show_bookmarks_bar: bool,
+            #[serde(default)]
+            clear_history_on_exit: bool,
             intercept_downloads: bool,
+            #[serde(default = "default_conns")]
+            download_connections: usize,
+            #[serde(default)]
+            home_url: Option<String>,
             #[serde(default)]
             google_client_id: Option<String>,
         },
@@ -606,6 +662,7 @@ mod gui {
             "bookmarked": bookmarked,
             "incognito": active.map(|t| t.incognito).unwrap_or(false),
             "profile": store.data.profile,
+            "showBookmarksBar": store.data.settings.show_bookmarks_bar,
             "netLabel": net_label,
             "killSwitchTripped": kill_tripped,
         });
@@ -813,11 +870,12 @@ mod gui {
     ) -> Result<Tab> {
         let scale = window.scale_factor();
         let logical = window.inner_size().to_logical::<f64>(scale);
+        let tbh = current_toolbar_height(&store.borrow());
         let bounds = rect(
             0.0,
-            TOOLBAR_HEIGHT,
+            tbh,
             logical.width,
-            (logical.height - TOOLBAR_HEIGHT).max(1.0),
+            (logical.height - tbh).max(1.0),
         );
 
         let url_state = Rc::new(RefCell::new(INTERNAL_NEWTAB.to_string()));
@@ -905,16 +963,36 @@ mod gui {
                     PageMsg::RemoveHistory { url } => BrowserEvent::RemoveHistory(url),
                     PageMsg::ClearHistory => BrowserEvent::ClearHistory,
                     PageMsg::ResetAllowlist => BrowserEvent::ResetAllowlist,
+                    PageMsg::ResetTotals => BrowserEvent::ResetTotals,
+                    PageMsg::ResetSettings => BrowserEvent::ResetSettings,
                     PageMsg::UpdateFilters => BrowserEvent::UpdateFilters,
                     PageMsg::UpdateSettings {
                         search_engine,
                         block_ads_globally,
+                        https_upgrade,
+                        strip_trackers,
+                        fingerprint_farbling,
+                        send_privacy_headers,
+                        restore_session,
+                        show_bookmarks_bar,
+                        clear_history_on_exit,
                         intercept_downloads,
+                        download_connections,
+                        home_url,
                         google_client_id,
                     } => BrowserEvent::UpdateSettings {
                         search_engine,
                         block_ads_globally,
+                        https_upgrade,
+                        strip_trackers,
+                        fingerprint_farbling,
+                        send_privacy_headers,
+                        restore_session,
+                        show_bookmarks_bar,
+                        clear_history_on_exit,
                         intercept_downloads,
+                        download_connections,
+                        home_url,
                         google_client_id,
                     },
                     PageMsg::GoogleSignIn { client_id } => {
@@ -1214,7 +1292,10 @@ mod gui {
         let mut web_context = WebContext::new(Some(profile_dir));
 
         let store = Rc::new(RefCell::new(load_store()));
-        let _proxy_port = start_aegis_runtime(store.borrow().data.network.clone());
+        let _proxy_port = start_aegis_runtime(
+            store.borrow().data.network.clone(),
+            &store.borrow().data.settings,
+        );
         let ctrl = Rc::new(RefCell::new(load_controller(&store.borrow())));
 
         let event_loop = EventLoopBuilder::<BrowserEvent>::with_user_event().build();
@@ -1229,8 +1310,9 @@ mod gui {
             .build(&event_loop)?;
 
         let proxy_ipc = proxy.clone();
+        let initial_tbh = current_toolbar_height(&store.borrow());
         let toolbar = WebViewBuilder::new()
-            .with_bounds(rect(0.0, 0.0, initial_size.width, TOOLBAR_HEIGHT))
+            .with_bounds(rect(0.0, 0.0, initial_size.width, initial_tbh))
             .with_html(TOOLBAR_HTML)
             .with_ipc_handler(move |req| {
                 if let Ok(msg) = serde_json::from_str::<ToolbarMsg>(req.body()) {
@@ -1286,15 +1368,19 @@ mod gui {
         let mut next_id: u64 = 1;
         let mut tabs: Vec<Tab> = Vec::new();
         let mut closed_tabs: Vec<String> = Vec::new();
-        let saved_urls: Vec<String> = store
-            .borrow()
-            .data
-            .open_tabs
-            .iter()
-            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
-            .take(10)
-            .cloned()
-            .collect();
+        let saved_urls: Vec<String> = if store.borrow().data.settings.restore_session {
+            store
+                .borrow()
+                .data
+                .open_tabs
+                .iter()
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                .take(10)
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         if saved_urls.is_empty() {
             let first_tab = create_tab(
@@ -1742,6 +1828,27 @@ mod gui {
                             }
                             toast = Some(("Shields allowlist reset".to_string(), false));
                         }
+                        BrowserEvent::ResetTotals => {
+                            store.borrow_mut().reset_privacy_totals();
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                            toast = Some(("Privacy counters reset".to_string(), false));
+                        }
+                        BrowserEvent::ResetSettings => {
+                            store.borrow_mut().reset_settings_to_default();
+                            let fresh = load_controller(&store.borrow());
+                            *ctrl.borrow_mut() = fresh;
+                            let tbh = current_toolbar_height(&store.borrow());
+                            let logical = window.inner_size().to_logical::<f64>(window.scale_factor());
+                            let _ = toolbar.set_bounds(rect(0.0, 0.0, logical.width, tbh));
+                            let crect = rect(0.0, tbh, logical.width, (logical.height - tbh).max(1.0));
+                            for t in &tabs {
+                                let _ = t.webview.set_bounds(crect);
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                            }
+                            toast = Some(("Settings reset to defaults".to_string(), false));
+                        }
                         BrowserEvent::ToggleReaderMode => {
                             if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
                                 let url = tab.url.borrow().clone();
@@ -1787,14 +1894,40 @@ mod gui {
                         BrowserEvent::UpdateSettings {
                             search_engine,
                             block_ads_globally,
+                            https_upgrade,
+                            strip_trackers,
+                            fingerprint_farbling,
+                            send_privacy_headers,
+                            restore_session,
+                            show_bookmarks_bar,
+                            clear_history_on_exit,
                             intercept_downloads,
+                            download_connections,
+                            home_url,
                             google_client_id,
                         } => {
+                            let conns = download_connections.clamp(1, 32);
                             {
                                 let mut s = store.borrow_mut();
                                 s.data.settings.search_engine = search_engine;
                                 s.data.settings.block_ads_globally = block_ads_globally;
+                                s.data.settings.https_upgrade = https_upgrade;
+                                s.data.settings.strip_trackers = strip_trackers;
+                                s.data.settings.fingerprint_farbling = fingerprint_farbling;
+                                s.data.settings.send_privacy_headers = send_privacy_headers;
+                                s.data.settings.restore_session = restore_session;
+                                s.data.settings.show_bookmarks_bar = show_bookmarks_bar;
+                                s.data.settings.clear_history_on_exit = clear_history_on_exit;
                                 s.data.settings.intercept_downloads = intercept_downloads;
+                                s.data.settings.download_connections = conns;
+                                if let Some(h) = home_url {
+                                    let trimmed = h.trim().to_string();
+                                    s.data.settings.home_url = if trimmed.is_empty() {
+                                        None
+                                    } else {
+                                        Some(trimmed)
+                                    };
+                                }
                                 if let Some(cid) = google_client_id {
                                     let trimmed = cid.trim().to_string();
                                     s.data.settings.google_client_id = if trimmed.is_empty() {
@@ -1805,9 +1938,26 @@ mod gui {
                                 }
                                 let _ = s.save();
                             }
-                            ctrl.borrow_mut().set_search_engine(search_engine);
-                            ctrl.borrow_mut().set_global_enabled(block_ads_globally);
+                            if let Ok(mut cfg) = AppConfig::load_or_create() {
+                                cfg.max_http_connections = conns;
+                                let _ = cfg.save();
+                            }
+                            {
+                                let mut c = ctrl.borrow_mut();
+                                c.set_search_engine(search_engine);
+                                c.set_global_enabled(block_ads_globally);
+                                c.set_privacy_flags(
+                                    https_upgrade,
+                                    strip_trackers,
+                                    fingerprint_farbling,
+                                );
+                            }
+                            let tbh = current_toolbar_height(&store.borrow());
+                            let logical = window.inner_size().to_logical::<f64>(window.scale_factor());
+                            let _ = toolbar.set_bounds(rect(0.0, 0.0, logical.width, tbh));
+                            let crect = rect(0.0, tbh, logical.width, (logical.height - tbh).max(1.0));
                             for t in &tabs {
+                                let _ = t.webview.set_bounds(crect);
                                 render_internal_page(t, &store.borrow(), &ctrl.borrow());
                             }
                             toast = Some(("Settings saved".to_string(), false));
@@ -2015,12 +2165,13 @@ mod gui {
                 } => {
                     let scale = window.scale_factor();
                     let logical = size.to_logical::<f64>(scale);
-                    let _ = toolbar.set_bounds(rect(0.0, 0.0, logical.width, TOOLBAR_HEIGHT));
+                    let tbh = current_toolbar_height(&store.borrow());
+                    let _ = toolbar.set_bounds(rect(0.0, 0.0, logical.width, tbh));
                     let content_rect = rect(
                         0.0,
-                        TOOLBAR_HEIGHT,
+                        tbh,
                         logical.width,
-                        (logical.height - TOOLBAR_HEIGHT).max(1.0),
+                        (logical.height - tbh).max(1.0),
                     );
                     for t in &tabs {
                         let _ = t.webview.set_bounds(content_rect);
@@ -2031,6 +2182,9 @@ mod gui {
                     ..
                 } => {
                     save_session(&tabs, &store);
+                    if store.borrow().data.settings.clear_history_on_exit {
+                        store.borrow_mut().clear_history();
+                    }
                     let _ = store.borrow().save();
                     if let Some(aegis) = AEGIS.get() {
                         aegis.handle.shutdown();

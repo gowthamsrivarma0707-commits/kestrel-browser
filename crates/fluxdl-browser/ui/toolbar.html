@@ -170,6 +170,7 @@
     padding: 0 10px; background: var(--bm);
     border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden;
   }
+  .bm-bar.hidden { display: none; }
   .bm-bar::-webkit-scrollbar { height: 0; }
   .bm-item {
     display: inline-flex; align-items: center; gap: 5px; height: 22px;
@@ -445,6 +446,9 @@
             : state.netLabel === "VPN"
               ? " vpn"
               : "");
+      }
+      if (typeof state.showBookmarksBar === "boolean") {
+        document.getElementById("bookmarksBar").classList.toggle("hidden", !state.showBookmarksBar);
       }
       if (typeof state.toast === "string" && state.toast) {
         showToast(state.toast, !!state.toastWarn);
