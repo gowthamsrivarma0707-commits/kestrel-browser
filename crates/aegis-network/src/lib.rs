@@ -148,6 +148,9 @@ pub struct NetworkPolicy {
     /// Optional validated WireGuard endpoint summary (public info only; never stores PrivateKey).
     #[serde(default)]
     pub wg_endpoint_label: Option<String>,
+    /// Comma-separated hostnames/patterns that bypass the proxy.
+    #[serde(default = "default_bypass_hosts")]
+    pub proxy_bypass_hosts: String,
 }
 
 fn default_true() -> bool {
@@ -156,6 +159,10 @@ fn default_true() -> bool {
 
 fn default_tor_socks() -> String {
     "127.0.0.1:9050".to_string()
+}
+
+fn default_bypass_hosts() -> String {
+    "localhost,127.0.0.1,*.local".to_string()
 }
 
 impl Default for NetworkPolicy {
@@ -169,6 +176,7 @@ impl Default for NetworkPolicy {
             tor_socks_addr: default_tor_socks(),
             wg_socks_addr: None,
             wg_endpoint_label: None,
+            proxy_bypass_hosts: default_bypass_hosts(),
         }
     }
 }

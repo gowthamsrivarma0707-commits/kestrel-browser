@@ -14,8 +14,22 @@ use shields_bridge::BrowserController;
 use storage::BrowserStore;
 
 pub const TOOLBAR_HTML: &str = include_str!("../ui/toolbar.html");
+#[cfg(feature = "gui")]
+pub const OVERLAY_HTML: &str = include_str!("../ui/overlay.html");
 #[allow(dead_code)]
 pub const NEWTAB_HTML: &str = include_str!("../ui/newtab.html");
+
+fn portable_data_dir() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    if dir.join("portable.flag").is_file() {
+        let p = dir.join("data");
+        let _ = std::fs::create_dir_all(&p);
+        Some(p)
+    } else {
+        None
+    }
+}
 
 fn load_controller(store: &BrowserStore) -> BrowserController {
     let cache = AppConfig::cache_dir()
@@ -23,6 +37,7 @@ fn load_controller(store: &BrowserStore) -> BrowserController {
         .unwrap_or_else(|_| std::path::PathBuf::from("adblock.bin"));
     let mut ctrl = BrowserController::new(ShieldsEngine::load_or_baseline(&cache));
     ctrl.set_search_engine(store.data.settings.search_engine);
+    ctrl.set_custom_search_template(store.data.settings.custom_search_template.clone());
     ctrl.set_global_enabled(store.data.settings.block_ads_globally);
     ctrl.set_privacy_flags(
         store.data.settings.https_upgrade,
@@ -34,9 +49,10 @@ fn load_controller(store: &BrowserStore) -> BrowserController {
 }
 
 fn load_store() -> BrowserStore {
-    let path = AppConfig::data_dir()
+    let path = portable_data_dir()
+        .or_else(|| AppConfig::data_dir().ok())
         .map(|d| d.join("browser_data.json"))
-        .unwrap_or_else(|_| std::path::PathBuf::from("browser_data.json"));
+        .unwrap_or_else(|| std::path::PathBuf::from("browser_data.json"));
     BrowserStore::load_or_create(path)
 }
 
@@ -147,10 +163,11 @@ fn main() -> Result<()> {
 mod gui {
     use super::*;
     use crate::shields_bridge::{
-        is_internal_page, BrowserAction, INTERNAL_BOOKMARKS, INTERNAL_DOWNLOADS, INTERNAL_HISTORY,
-        INTERNAL_LOGIN, INTERNAL_NETWORK, INTERNAL_NEWTAB, INTERNAL_SETTINGS,
+        is_internal_page, BrowserAction, INTERNAL_ABOUT, INTERNAL_BOOKMARKS, INTERNAL_CHECK,
+        INTERNAL_DOWNLOADS, INTERNAL_HISTORY, INTERNAL_LOGIN, INTERNAL_NETWORK, INTERNAL_NEWTAB,
+        INTERNAL_SETTINGS,
     };
-    use crate::storage::{BrowserTheme, SearchEngine, UserProfile};
+    use crate::storage::{BrowserTheme, SearchEngine, TabGroupInfo, UserProfile};
     use aegis_network::{
         validate_wireguard_conf, DnsProvider, NetworkController, NetworkPolicy, RoutingMode,
         TorSecurityLevel, TransportHealth,
@@ -257,6 +274,10 @@ mod gui {
           var act = null;
           if (e.shiftKey && k === "t") act = "reopen_tab";
           else if (e.shiftKey && k === "n") act = "new_incognito_tab";
+          else if (e.shiftKey && k === "a") act = "open_switcher";
+          else if (k === "=" || k === "+") act = "zoom_in";
+          else if (k === "-") act = "zoom_out";
+          else if (k === "0") act = "zoom_reset";
           else if (k === "t") act = "newtab";
           else if (k === "w") act = "close_tab";
           else if (k === "l") act = "focus_omnibox";
@@ -271,6 +292,15 @@ mod gui {
             e.preventDefault();
             if (window.ipc && window.ipc.postMessage) {
               window.ipc.postMessage(JSON.stringify({ type: "shortcut", action: act }));
+            }
+          }
+        } else if (e.altKey) {
+          var ak = (e.key || "").toLowerCase();
+          var aact = ak === "p" ? "toggle_pin" : ak === "m" ? "toggle_mute" : ak === "s" ? "toggle_split" : null;
+          if (aact) {
+            e.preventDefault();
+            if (window.ipc && window.ipc.postMessage) {
+              window.ipc.postMessage(JSON.stringify({ type: "shortcut", action: aact }));
             }
           }
         } else if (e.key === "F5") {
@@ -372,6 +402,30 @@ mod gui {
         NextTab,
         TogglePinActive,
         TogglePin(u64),
+        ToggleMuteActive,
+        ToggleMute(u64),
+        DuplicateTab(u64),
+        ToggleSleep(u64),
+        CloseOtherTabs(u64),
+        OpenTabMenu { id: u64, x: f64 },
+        OpenGroupMenu { group_id: String, x: f64 },
+        OverlayClose,
+        GroupCreateAndAdd { tab_id: u64, name: String, color: String },
+        TabAddToGroup { tab_id: u64, group_id: String },
+        TabUngroup { tab_id: u64 },
+        GroupRename { group_id: String, name: String },
+        GroupRecolor { group_id: String, color: String },
+        GroupToggleCollapse { group_id: String },
+        GroupUngroupAll { group_id: String },
+        GroupCloseAll { group_id: String },
+        OpenSwitcher,
+        ToggleSplit,
+        ToggleSplitWith(u64),
+        ToggleAlwaysOnTop,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        BurnAll,
         SleepBackgroundTabs,
         TickEmber,
         Back,
@@ -383,12 +437,17 @@ mod gui {
         OpenDownloads,
         DownloadVideo,
         OpenInternal(String),
+        OpenBookmarkFolder(String),
         ToggleShields,
         ToggleBookmark,
         ToggleReaderMode,
         UpdateFilters,
         FiltersUpdated { rule_count: usize },
-        AddBookmark { url: String, title: String },
+        AddBookmark { url: String, title: String, folder: Option<String> },
+        AddBookmarkFolder(String),
+        RenameBookmarkFolder { old_name: String, new_name: String },
+        DeleteBookmarkFolder(String),
+        MoveBookmarkFolder { id: String, folder: Option<String> },
         RemoveBookmark(String),
         ExportBookmarks,
         ImportBookmarks(String),
@@ -397,6 +456,8 @@ mod gui {
         ResetAllowlist,
         ResetTotals,
         ResetSettings,
+        OpenDefaultBrowserSettings,
+        CheckUpdates,
         UpdateSettings {
             search_engine: SearchEngine,
             theme: BrowserTheme,
@@ -410,10 +471,16 @@ mod gui {
             restore_session: bool,
             show_bookmarks_bar: bool,
             clear_history_on_exit: bool,
+            clear_cookies_on_exit: bool,
             intercept_downloads: bool,
             download_connections: usize,
+            video_quality: String,
+            max_download_mbps: u32,
+            watch_clipboard: bool,
+            custom_search_template: Option<String>,
             home_url: Option<String>,
             google_client_id: Option<String>,
+            update_repo: Option<String>,
         },
         GoogleSignIn { client_id: String },
         GoogleSignInDone(UserProfile),
@@ -427,12 +494,13 @@ mod gui {
             custom_doh_url: Option<String>,
             tor_socks_addr: String,
             wg_socks_addr: String,
+            proxy_bypass_hosts: Option<String>,
         },
         ProbeNetwork,
         ValidateWireGuard(String),
         DlRefresh,
         DlUpdated { online: bool, tasks: Vec<serde_json::Value> },
-        DlAdd { url: String, mode: String },
+        DlAdd { url: String, mode: String, video_quality: Option<String> },
         DlPause(String),
         DlResume(String),
         DlRemove(String),
@@ -461,6 +529,19 @@ mod gui {
         NextTab,
         TogglePin,
         TogglePinId { id: u64 },
+        ToggleMute,
+        ToggleMuteId { id: u64 },
+        OpenTabMenu { id: u64, x: f64 },
+        OpenGroupMenu { group_id: String, x: f64 },
+        GroupToggleCollapse { group_id: String },
+        OpenSwitcher,
+        ToggleSplit,
+        ToggleAlwaysOnTop,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        BurnAll,
+        OpenBookmarkFolder { folder: String },
         SleepTabs,
         Find,
         Suggest { query: String },
@@ -474,11 +555,47 @@ mod gui {
 
     #[derive(Debug, Deserialize)]
     #[serde(tag = "type", rename_all = "snake_case")]
+    enum OverlayMsg {
+        OverlayClose,
+        GroupCreateAndAdd { tab_id: u64, name: String, color: String },
+        TabAddToGroup { tab_id: u64, group_id: String },
+        TabUngroup { tab_id: u64 },
+        GroupRename { group_id: String, name: String },
+        GroupRecolor { group_id: String, color: String },
+        GroupToggleCollapse { group_id: String },
+        GroupUngroupAll { group_id: String },
+        GroupCloseAll { group_id: String },
+        TogglePinId { id: u64 },
+        ToggleMuteId { id: u64 },
+        DuplicateTab { id: u64 },
+        ToggleSplitWith { id: u64 },
+        ToggleSleepId { id: u64 },
+        CloseOtherTabs { id: u64 },
+        CloseTab { id: u64 },
+        SwitchTab { id: u64 },
+        Navigate { url: String },
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
     enum PageMsg {
         Shortcut { action: String },
         PageNavigate { url: String },
         PageOpenDownloads,
-        AddBookmark { url: String, title: String },
+        AddBookmark {
+            url: String,
+            title: String,
+            #[serde(default)]
+            folder: Option<String>,
+        },
+        AddBookmarkFolder { name: String },
+        RenameBookmarkFolder { old_name: String, new_name: String },
+        DeleteBookmarkFolder { name: String },
+        MoveBookmarkFolder {
+            id: String,
+            #[serde(default)]
+            folder: Option<String>,
+        },
         RemoveBookmark { id: String },
         ExportBookmarks,
         ImportBookmarks { html: String },
@@ -487,6 +604,8 @@ mod gui {
         ResetAllowlist,
         ResetTotals,
         ResetSettings,
+        OpenDefaultBrowserSettings,
+        CheckUpdates,
         UpdateFilters,
         UpdateSettings {
             search_engine: SearchEngine,
@@ -511,13 +630,25 @@ mod gui {
             show_bookmarks_bar: bool,
             #[serde(default)]
             clear_history_on_exit: bool,
+            #[serde(default)]
+            clear_cookies_on_exit: bool,
             intercept_downloads: bool,
             #[serde(default = "default_conns")]
             download_connections: usize,
             #[serde(default)]
+            video_quality: Option<String>,
+            #[serde(default)]
+            max_download_mbps: u32,
+            #[serde(default)]
+            watch_clipboard: bool,
+            #[serde(default)]
+            custom_search_template: Option<String>,
+            #[serde(default)]
             home_url: Option<String>,
             #[serde(default)]
             google_client_id: Option<String>,
+            #[serde(default)]
+            update_repo: Option<String>,
         },
         GoogleSignIn { client_id: String },
         LocalSignIn { name: String, email: String },
@@ -533,11 +664,18 @@ mod gui {
             tor_socks_addr: String,
             #[serde(default)]
             wg_socks_addr: String,
+            #[serde(default)]
+            proxy_bypass_hosts: Option<String>,
         },
         ProbeNetwork,
         ValidateWg { conf: String },
         DlRefresh,
-        DlAdd { url: String, mode: String },
+        DlAdd {
+            url: String,
+            mode: String,
+            #[serde(default)]
+            video_quality: Option<String>,
+        },
         DlPause { id: String },
         DlResume { id: String },
         DlRemove { id: String },
@@ -554,12 +692,92 @@ mod gui {
         last_redirect: Rc<RefCell<Option<String>>>,
         incognito: bool,
         pinned: bool,
+        muted: bool,
         sleeping: bool,
+        group_id: Option<String>,
         ember_expires_at: Option<Instant>,
     }
 
     fn default_ember_mins() -> u32 {
         15
+    }
+
+    fn url_host(raw: &str) -> Option<String> {
+        url::Url::parse(raw)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+    }
+
+    fn apply_tab_zoom(tab: &Tab, zoom: f64) {
+        #[cfg(target_os = "windows")]
+        {
+            use wry::WebViewExtWindows;
+            unsafe {
+                let _ = tab.webview.controller().SetZoomFactor(zoom.clamp(0.5, 3.0));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (tab, zoom);
+        }
+    }
+
+    fn set_tab_muted(tab: &mut Tab, muted: bool) {
+        tab.muted = muted;
+        #[cfg(target_os = "windows")]
+        {
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+            use windows_core::Interface;
+            use wry::WebViewExtWindows;
+            if let Ok(wv8) = tab.webview.webview().cast::<ICoreWebView2_8>() {
+                unsafe {
+                    let _ = wv8.SetIsMuted(muted);
+                }
+            }
+        }
+    }
+
+    fn is_tab_playing_audio(tab: &Tab) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+            use windows_core::{Interface, BOOL};
+            use wry::WebViewExtWindows;
+            if let Ok(wv8) = tab.webview.webview().cast::<ICoreWebView2_8>() {
+                let mut playing = BOOL(0);
+                unsafe {
+                    if wv8.IsDocumentPlayingAudio(&mut playing).is_ok() {
+                        return playing.as_bool();
+                    }
+                }
+            }
+            false
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = tab;
+            false
+        }
+    }
+
+    fn delete_all_cookies(tab: &Tab) {
+        #[cfg(target_os = "windows")]
+        {
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+            use windows_core::Interface;
+            use wry::WebViewExtWindows;
+            if let Ok(wv2) = tab.webview.webview().cast::<ICoreWebView2_2>() {
+                unsafe {
+                    if let Ok(cm) = wv2.CookieManager() {
+                        let _ = cm.DeleteAllCookies();
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = tab;
+        }
     }
 
     fn set_tab_sleep(tab: &mut Tab, sleep: bool) {
@@ -605,11 +823,18 @@ mod gui {
             INTERNAL_LOGIN => (pages::LOGIN_HTML, "Account"),
             INTERNAL_NETWORK => (pages::NETWORK_HTML, "Network & Anonymity"),
             INTERNAL_DOWNLOADS => (pages::DOWNLOADS_HTML, "Downloads"),
+            INTERNAL_CHECK => (pages::CHECK_HTML, "Privacy & Leak Check"),
+            INTERNAL_ABOUT => (pages::ABOUT_HTML, "About Kestrel"),
             _ => (pages::NEWTAB_HTML, "New Tab"),
         }
     }
 
-    fn render_internal_page(tab: &Tab, store: &BrowserStore, ctrl: &BrowserController) {
+    fn render_internal_page(
+        tab: &Tab,
+        store: &BrowserStore,
+        ctrl: &BrowserController,
+        selected_bookmark_folder: Option<&str>,
+    ) {
         let url = tab.url.borrow().clone();
         if !is_internal_page(&url) {
             return;
@@ -648,6 +873,8 @@ mod gui {
             };
         let payload = serde_json::json!({
             "bookmarks": store.data.bookmarks,
+            "bookmarkFolders": store.data.bookmark_folders,
+            "selectedBookmarkFolder": selected_bookmark_folder,
             "history": store.data.history,
             "settings": store.data.settings,
             "totals": store.data.totals,
@@ -674,7 +901,10 @@ mod gui {
         toolbar: &WebView,
         window: &Window,
         tabs: &[Tab],
+        groups: &[TabGroupInfo],
         active_id: u64,
+        split_active: bool,
+        always_on_top: bool,
         ctrl: &BrowserController,
         store: &BrowserStore,
         toast: Option<(&str, bool)>,
@@ -716,12 +946,18 @@ mod gui {
                     "url": *t.url.borrow(),
                     "incognito": t.incognito,
                     "pinned": t.pinned,
+                    "muted": t.muted,
+                    "playingAudio": is_tab_playing_audio(t),
+                    "groupId": t.group_id,
                     "sleeping": t.sleeping,
                     "emberMins": ember_mins,
                 })
             })
             .collect();
         let sleeping_count = tabs.iter().filter(|t| t.sleeping).count();
+        let active_zoom_pct = url_host(&active_url)
+            .map(|h| (store.get_site_zoom(&h) * 100.0).round() as i64)
+            .unwrap_or(100);
 
         let (net_label, kill_tripped) = if let Some(aegis) = AEGIS.get() {
             if let Ok(nc) = aegis.net_ctrl.try_read() {
@@ -735,7 +971,9 @@ mod gui {
 
         let mut payload = serde_json::json!({
             "tabs": tab_list,
+            "groups": groups,
             "bookmarks": store.data.bookmarks,
+            "bookmarkFolders": store.data.bookmark_folders,
             "activeId": active_id,
             "url": active_url,
             "blocked": stats.blocked_requests,
@@ -746,6 +984,9 @@ mod gui {
             "profile": store.data.profile,
             "theme": store.data.settings.theme.key(),
             "sleepingCount": sleeping_count,
+            "zoomPct": active_zoom_pct,
+            "alwaysOnTop": always_on_top,
+            "splitActive": split_active,
             "showBookmarksBar": store.data.settings.show_bookmarks_bar,
             "netLabel": net_label,
             "killSwitchTripped": kill_tripped,
@@ -763,6 +1004,7 @@ mod gui {
     fn forward_to_daemon_with_mode(
         url: String,
         mode: AddMode,
+        video_quality: Option<String>,
         label: String,
         proxy: EventLoopProxy<BrowserEvent>,
     ) {
@@ -796,6 +1038,7 @@ mod gui {
                 mode,
                 dest_dir: None,
                 connections: Some(cfg.max_http_connections.max(16)),
+                video_quality,
             };
             let res = rt.block_on(async {
                 let client = reqwest::Client::builder()
@@ -944,7 +1187,7 @@ mod gui {
     }
 
     fn forward_to_daemon(url: String, label: String, proxy: EventLoopProxy<BrowserEvent>) {
-        forward_to_daemon_with_mode(url, AddMode::Auto, label, proxy);
+        forward_to_daemon_with_mode(url, AddMode::Auto, None, label, proxy);
     }
 
     #[cfg(target_os = "windows")]
@@ -1129,6 +1372,10 @@ mod gui {
                             " --dns-over-https-mode=secure --dns-over-https-templates={tpl}"
                         ));
                     }
+                    let bypass = nc.policy.proxy_bypass_hosts.trim();
+                    if !bypass.is_empty() && !bypass.chars().any(|c| c.is_whitespace() || c == '"') {
+                        args.push_str(&format!(" --proxy-bypass-list={bypass}"));
+                    }
                 }
             }
             base_builder.with_additional_browser_args(&args)
@@ -1149,6 +1396,13 @@ mod gui {
                     let ev = match action.as_str() {
                         "newtab" => Some(BrowserEvent::NewTab(None)),
                         "new_incognito_tab" => Some(BrowserEvent::NewIncognitoTab(None)),
+                        "open_switcher" => Some(BrowserEvent::OpenSwitcher),
+                        "zoom_in" => Some(BrowserEvent::ZoomIn),
+                        "zoom_out" => Some(BrowserEvent::ZoomOut),
+                        "zoom_reset" => Some(BrowserEvent::ZoomReset),
+                        "toggle_pin" => Some(BrowserEvent::TogglePinActive),
+                        "toggle_mute" => Some(BrowserEvent::ToggleMuteActive),
+                        "toggle_split" => Some(BrowserEvent::ToggleSplit),
                         "reopen_tab" => Some(BrowserEvent::ReopenClosedTab),
                         "close_tab" => Some(BrowserEvent::CloseActiveTab),
                         "focus_omnibox" => Some(BrowserEvent::FocusOmnibox),
@@ -1176,7 +1430,19 @@ mod gui {
                 let ev = match msg {
                     PageMsg::PageNavigate { url } => BrowserEvent::Navigate { tab_id: id, raw: url },
                     PageMsg::PageOpenDownloads => BrowserEvent::OpenDownloads,
-                    PageMsg::AddBookmark { url, title } => BrowserEvent::AddBookmark { url, title },
+                    PageMsg::AddBookmark { url, title, folder } => {
+                        BrowserEvent::AddBookmark { url, title, folder }
+                    }
+                    PageMsg::AddBookmarkFolder { name } => BrowserEvent::AddBookmarkFolder(name),
+                    PageMsg::RenameBookmarkFolder { old_name, new_name } => {
+                        BrowserEvent::RenameBookmarkFolder { old_name, new_name }
+                    }
+                    PageMsg::DeleteBookmarkFolder { name } => {
+                        BrowserEvent::DeleteBookmarkFolder(name)
+                    }
+                    PageMsg::MoveBookmarkFolder { id, folder } => {
+                        BrowserEvent::MoveBookmarkFolder { id, folder }
+                    }
                     PageMsg::RemoveBookmark { id } => BrowserEvent::RemoveBookmark(id),
                     PageMsg::ExportBookmarks => BrowserEvent::ExportBookmarks,
                     PageMsg::ImportBookmarks { html } => BrowserEvent::ImportBookmarks(html),
@@ -1185,6 +1451,8 @@ mod gui {
                     PageMsg::ResetAllowlist => BrowserEvent::ResetAllowlist,
                     PageMsg::ResetTotals => BrowserEvent::ResetTotals,
                     PageMsg::ResetSettings => BrowserEvent::ResetSettings,
+                    PageMsg::OpenDefaultBrowserSettings => BrowserEvent::OpenDefaultBrowserSettings,
+                    PageMsg::CheckUpdates => BrowserEvent::CheckUpdates,
                     PageMsg::UpdateFilters => BrowserEvent::UpdateFilters,
                     PageMsg::UpdateSettings {
                         search_engine,
@@ -1199,10 +1467,16 @@ mod gui {
                         restore_session,
                         show_bookmarks_bar,
                         clear_history_on_exit,
+                        clear_cookies_on_exit,
                         intercept_downloads,
                         download_connections,
+                        video_quality,
+                        max_download_mbps,
+                        watch_clipboard,
+                        custom_search_template,
                         home_url,
                         google_client_id,
+                        update_repo,
                     } => BrowserEvent::UpdateSettings {
                         search_engine,
                         theme,
@@ -1216,10 +1490,16 @@ mod gui {
                         restore_session,
                         show_bookmarks_bar,
                         clear_history_on_exit,
+                        clear_cookies_on_exit,
                         intercept_downloads,
                         download_connections,
+                        video_quality: video_quality.unwrap_or_else(|| "best".to_string()),
+                        max_download_mbps,
+                        watch_clipboard,
+                        custom_search_template,
                         home_url,
                         google_client_id,
+                        update_repo,
                     },
                     PageMsg::GoogleSignIn { client_id } => {
                         BrowserEvent::GoogleSignIn { client_id }
@@ -1236,6 +1516,7 @@ mod gui {
                         custom_doh_url,
                         tor_socks_addr,
                         wg_socks_addr,
+                        proxy_bypass_hosts,
                     } => BrowserEvent::UpdateNetwork {
                         mode,
                         kill_switch,
@@ -1244,11 +1525,14 @@ mod gui {
                         custom_doh_url,
                         tor_socks_addr,
                         wg_socks_addr,
+                        proxy_bypass_hosts,
                     },
                     PageMsg::ProbeNetwork => BrowserEvent::ProbeNetwork,
                     PageMsg::ValidateWg { conf } => BrowserEvent::ValidateWireGuard(conf),
                     PageMsg::DlRefresh => BrowserEvent::DlRefresh,
-                    PageMsg::DlAdd { url, mode } => BrowserEvent::DlAdd { url, mode },
+                    PageMsg::DlAdd { url, mode, video_quality } => {
+                        BrowserEvent::DlAdd { url, mode, video_quality }
+                    }
                     PageMsg::DlPause { id } => BrowserEvent::DlPause(id),
                     PageMsg::DlResume { id } => BrowserEvent::DlResume(id),
                     PageMsg::DlRemove { id } => BrowserEvent::DlRemove(id),
@@ -1447,11 +1731,13 @@ mod gui {
             last_redirect,
             incognito,
             pinned,
+            muted: false,
             sleeping: false,
+            group_id: None,
             ember_expires_at,
         };
         if is_internal_page(&tab.url.borrow()) {
-            render_internal_page(&tab, &store.borrow(), &ctrl.borrow());
+            render_internal_page(&tab, &store.borrow(), &ctrl.borrow(), None);
         }
         Ok(tab)
     }
@@ -1472,7 +1758,7 @@ mod gui {
                 let (html, title) = internal_html(&page);
                 tab.title = title.to_string();
                 let _ = tab.webview.load_html(html);
-                render_internal_page(tab, &store.borrow(), &ctrl.borrow());
+                render_internal_page(tab, &store.borrow(), &ctrl.borrow(), None);
                 None
             }
             BrowserAction::BlockedByShields { url, reason } => {
@@ -1537,12 +1823,19 @@ mod gui {
     pub fn run() -> Result<()> {
         let daemon_port = AppConfig::load_or_create().map(|c| c.port).unwrap_or(7878);
         maybe_start_daemon(daemon_port);
-        let profile_dir = AppConfig::data_dir()
+        let profile_dir = portable_data_dir()
+            .or_else(|| AppConfig::data_dir().ok())
             .map(|d| d.join("webview-profile"))
-            .unwrap_or_else(|_| std::path::PathBuf::from("webview-profile"));
+            .unwrap_or_else(|| std::path::PathBuf::from("webview-profile"));
         let mut web_context = WebContext::new(Some(profile_dir));
 
         let store = Rc::new(RefCell::new(load_store()));
+        let was_unclean_exit = !store.borrow().data.clean_exit;
+        {
+            let mut s = store.borrow_mut();
+            s.data.clean_exit = false;
+            let _ = s.save();
+        }
         let _proxy_port = start_aegis_runtime(
             store.borrow().data.network.clone(),
             &store.borrow().data.settings,
@@ -1583,6 +1876,25 @@ mod gui {
                         ToolbarMsg::NextTab => BrowserEvent::NextTab,
                         ToolbarMsg::TogglePin => BrowserEvent::TogglePinActive,
                         ToolbarMsg::TogglePinId { id } => BrowserEvent::TogglePin(id),
+                        ToolbarMsg::ToggleMute => BrowserEvent::ToggleMuteActive,
+                        ToolbarMsg::ToggleMuteId { id } => BrowserEvent::ToggleMute(id),
+                        ToolbarMsg::OpenTabMenu { id, x } => BrowserEvent::OpenTabMenu { id, x },
+                        ToolbarMsg::OpenGroupMenu { group_id, x } => {
+                            BrowserEvent::OpenGroupMenu { group_id, x }
+                        }
+                        ToolbarMsg::GroupToggleCollapse { group_id } => {
+                            BrowserEvent::GroupToggleCollapse { group_id }
+                        }
+                        ToolbarMsg::OpenSwitcher => BrowserEvent::OpenSwitcher,
+                        ToolbarMsg::ToggleSplit => BrowserEvent::ToggleSplit,
+                        ToolbarMsg::ToggleAlwaysOnTop => BrowserEvent::ToggleAlwaysOnTop,
+                        ToolbarMsg::ZoomIn => BrowserEvent::ZoomIn,
+                        ToolbarMsg::ZoomOut => BrowserEvent::ZoomOut,
+                        ToolbarMsg::ZoomReset => BrowserEvent::ZoomReset,
+                        ToolbarMsg::BurnAll => BrowserEvent::BurnAll,
+                        ToolbarMsg::OpenBookmarkFolder { folder } => {
+                            BrowserEvent::OpenBookmarkFolder(folder)
+                        }
                         ToolbarMsg::SleepTabs => BrowserEvent::SleepBackgroundTabs,
                         ToolbarMsg::Find => BrowserEvent::FindInPage,
                         ToolbarMsg::Suggest { query } => BrowserEvent::Suggest(query),
@@ -1602,6 +1914,57 @@ mod gui {
         {
             use wry::WebViewExtWindows;
             let _ = toolbar.set_theme(wry::Theme::Dark);
+        }
+
+        let proxy_ov = proxy.clone();
+        let overlay = WebViewBuilder::new()
+            .with_bounds(rect(0.0, 36.0, 268.0, 380.0))
+            .with_visible(false)
+            .with_html(OVERLAY_HTML)
+            .with_ipc_handler(move |req| {
+                if let Ok(msg) = serde_json::from_str::<OverlayMsg>(req.body()) {
+                    let ev = match msg {
+                        OverlayMsg::OverlayClose => BrowserEvent::OverlayClose,
+                        OverlayMsg::GroupCreateAndAdd { tab_id, name, color } => {
+                            BrowserEvent::GroupCreateAndAdd { tab_id, name, color }
+                        }
+                        OverlayMsg::TabAddToGroup { tab_id, group_id } => {
+                            BrowserEvent::TabAddToGroup { tab_id, group_id }
+                        }
+                        OverlayMsg::TabUngroup { tab_id } => BrowserEvent::TabUngroup { tab_id },
+                        OverlayMsg::GroupRename { group_id, name } => {
+                            BrowserEvent::GroupRename { group_id, name }
+                        }
+                        OverlayMsg::GroupRecolor { group_id, color } => {
+                            BrowserEvent::GroupRecolor { group_id, color }
+                        }
+                        OverlayMsg::GroupToggleCollapse { group_id } => {
+                            BrowserEvent::GroupToggleCollapse { group_id }
+                        }
+                        OverlayMsg::GroupUngroupAll { group_id } => {
+                            BrowserEvent::GroupUngroupAll { group_id }
+                        }
+                        OverlayMsg::GroupCloseAll { group_id } => {
+                            BrowserEvent::GroupCloseAll { group_id }
+                        }
+                        OverlayMsg::TogglePinId { id } => BrowserEvent::TogglePin(id),
+                        OverlayMsg::ToggleMuteId { id } => BrowserEvent::ToggleMute(id),
+                        OverlayMsg::DuplicateTab { id } => BrowserEvent::DuplicateTab(id),
+                        OverlayMsg::ToggleSplitWith { id } => BrowserEvent::ToggleSplitWith(id),
+                        OverlayMsg::ToggleSleepId { id } => BrowserEvent::ToggleSleep(id),
+                        OverlayMsg::CloseOtherTabs { id } => BrowserEvent::CloseOtherTabs(id),
+                        OverlayMsg::CloseTab { id } => BrowserEvent::CloseTab(id),
+                        OverlayMsg::SwitchTab { id } => BrowserEvent::SwitchTab(id),
+                        OverlayMsg::Navigate { url } => BrowserEvent::Navigate { tab_id: 0, raw: url },
+                    };
+                    let _ = proxy_ov.send_event(ev);
+                }
+            })
+            .build_as_child(&window)?;
+        #[cfg(target_os = "windows")]
+        {
+            use wry::WebViewExtWindows;
+            let _ = overlay.set_theme(wry::Theme::Dark);
         }
 
         let save_session = |tabs: &[Tab], store: &Rc<RefCell<BrowserStore>>| {
@@ -1631,7 +1994,11 @@ mod gui {
 
         let mut next_id: u64 = 1;
         let mut tabs: Vec<Tab> = Vec::new();
+        let mut groups: Vec<TabGroupInfo> = Vec::new();
         let mut closed_tabs: Vec<String> = Vec::new();
+        let mut split_tab_id: Option<u64> = None;
+        let mut always_on_top = false;
+        let mut selected_bm_folder: Option<String> = None;
         let pinned_urls: Vec<String> = store
             .borrow()
             .data
@@ -1745,10 +2112,17 @@ mod gui {
             &toolbar,
             &window,
             &tabs,
+            &groups,
             active_id,
+            split_tab_id.is_some(),
+            always_on_top,
             &ctrl.borrow(),
             &store.borrow(),
-            None,
+            if was_unclean_exit {
+                Some(("Previous session restored after unexpected close", false))
+            } else {
+                None
+            },
         );
 
         // Auto-upgrade from baseline or refresh EasyList/EasyPrivacy every 3 days.
@@ -1764,24 +2138,64 @@ mod gui {
             let _ = proxy.send_event(BrowserEvent::UpdateFilters);
         }
 
-        let activate_tab = |tabs: &mut [Tab], active_id: &mut u64, target_id: u64, auto_sleep: bool| {
+        fn layout_tabs(
+            window: &Window,
+            tabs: &mut [Tab],
+            active_id: u64,
+            split_tab_id: Option<u64>,
+            tbh: f64,
+            auto_sleep: bool,
+        ) {
+            let logical = window.inner_size().to_logical::<f64>(window.scale_factor());
+            let ch = (logical.height - tbh).max(1.0);
+            let split_valid = split_tab_id.filter(|sid| *sid != active_id && tabs.iter().any(|t| t.id == *sid));
+            for t in tabs.iter_mut() {
+                if t.id == active_id {
+                    let b = if split_valid.is_some() {
+                        rect(0.0, tbh, (logical.width / 2.0 - 1.0).max(1.0), ch)
+                    } else {
+                        rect(0.0, tbh, logical.width, ch)
+                    };
+                    let _ = t.webview.set_bounds(b);
+                    let _ = t.webview.set_visible(true);
+                    set_tab_sleep(t, false);
+                } else if Some(t.id) == split_valid {
+                    let b = rect(
+                        logical.width / 2.0 + 1.0,
+                        tbh,
+                        (logical.width / 2.0 - 1.0).max(1.0),
+                        ch,
+                    );
+                    let _ = t.webview.set_bounds(b);
+                    let _ = t.webview.set_visible(true);
+                    set_tab_sleep(t, false);
+                } else {
+                    let _ = t.webview.set_visible(false);
+                    if auto_sleep {
+                        set_tab_sleep(t, true);
+                    }
+                }
+            }
+        }
+
+        fn activate_tab(
+            window: &Window,
+            tabs: &mut [Tab],
+            active_id: &mut u64,
+            target_id: u64,
+            split_tab_id: Option<u64>,
+            tbh: f64,
+            auto_sleep: bool,
+        ) {
             if !tabs.iter().any(|t| t.id == target_id) {
                 return;
             }
             *active_id = target_id;
-            for t in tabs.iter_mut() {
-                let is_active = t.id == target_id;
-                let _ = t.webview.set_visible(is_active);
-                if is_active {
-                    set_tab_sleep(t, false);
-                } else if auto_sleep {
-                    set_tab_sleep(t, true);
-                }
-            }
+            layout_tabs(window, tabs, *active_id, split_tab_id, tbh, auto_sleep);
             if let Some(t) = tabs.iter().find(|t| t.id == target_id) {
                 let _ = t.webview.focus();
             }
-        };
+        }
 
         event_loop.run(move |event, _, control_flow| {
             *control_flow = ControlFlow::Wait;
@@ -1803,7 +2217,7 @@ mod gui {
                                     let (html, title) = internal_html(&url);
                                     tab.title = title.to_string();
                                     let _ = tab.webview.load_html(html);
-                                    render_internal_page(tab, &store.borrow(), &ctrl.borrow());
+                                    render_internal_page(tab, &store.borrow(), &ctrl.borrow(), selected_bm_folder.as_deref());
                                 } else {
                                     *tab.expect_internal_data.borrow_mut() = false;
                                     let _ = tab.webview.load_url(&url);
@@ -1904,9 +2318,11 @@ mod gui {
                         }
                         BrowserEvent::SwitchTab(id) => {
                             let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
-                            activate_tab(&mut tabs, &mut active_id, id, auto_sleep);
+                            let tbh = current_toolbar_height(&store.borrow());
+                            let _ = overlay.set_visible(false);
+                            activate_tab(&window, &mut tabs, &mut active_id, id, split_tab_id, tbh, auto_sleep);
                             if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
-                                render_internal_page(tab, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(tab, &store.borrow(), &ctrl.borrow(), selected_bm_folder.as_deref());
                             }
                         }
                         BrowserEvent::NextTab => {
@@ -1915,9 +2331,297 @@ mod gui {
                                     let next_pos = (pos + 1) % tabs.len();
                                     let next_tid = tabs[next_pos].id;
                                     let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
-                                    activate_tab(&mut tabs, &mut active_id, next_tid, auto_sleep);
+                                    let tbh = current_toolbar_height(&store.borrow());
+                                    activate_tab(&window, &mut tabs, &mut active_id, next_tid, split_tab_id, tbh, auto_sleep);
                                 }
                             }
+                        }
+                        BrowserEvent::ToggleMuteActive => {
+                            if let Some(tab) = tabs.iter_mut().find(|t| t.id == active_id) {
+                                let next = !tab.muted;
+                                set_tab_muted(tab, next);
+                                toast = Some((if next { "Tab muted" } else { "Tab unmuted" }.to_string(), false));
+                            }
+                        }
+                        BrowserEvent::ToggleMute(id) => {
+                            if let Some(tab) = tabs.iter_mut().find(|t| t.id == id) {
+                                let next = !tab.muted;
+                                set_tab_muted(tab, next);
+                                toast = Some((if next { "Tab muted" } else { "Tab unmuted" }.to_string(), false));
+                            }
+                        }
+                        BrowserEvent::DuplicateTab(id) => {
+                            if let Some(src_url) = tabs.iter().find(|t| t.id == id).map(|t| t.url.borrow().clone()) {
+                                let src_grp = tabs.iter().find(|t| t.id == id).and_then(|t| t.group_id.clone());
+                                if let Ok(mut tab) = create_tab(
+                                    next_id,
+                                    &window,
+                                    &mut web_context,
+                                    &ctrl,
+                                    &store,
+                                    daemon_port,
+                                    &proxy,
+                                    Some(src_url),
+                                    true,
+                                    false,
+                                    false,
+                                ) {
+                                    tab.group_id = src_grp;
+                                    let new_id = next_id;
+                                    next_id += 1;
+                                    tabs.push(tab);
+                                    let tbh = current_toolbar_height(&store.borrow());
+                                    let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                                    activate_tab(&window, &mut tabs, &mut active_id, new_id, split_tab_id, tbh, auto_sleep);
+                                    save_session(&tabs, &store);
+                                }
+                            }
+                        }
+                        BrowserEvent::ToggleSleep(id) => {
+                            if let Some(tab) = tabs.iter_mut().find(|t| t.id == id) {
+                                let next = !tab.sleeping;
+                                set_tab_sleep(tab, next);
+                                toast = Some((if next { "Tab sleeping" } else { "Tab awake" }.to_string(), false));
+                            }
+                        }
+                        BrowserEvent::CloseOtherTabs(id) => {
+                            tabs.retain(|t| t.id == id || t.pinned);
+                            if !tabs.iter().any(|t| t.id == active_id) {
+                                if let Some(first) = tabs.first().map(|t| t.id) {
+                                    let tbh = current_toolbar_height(&store.borrow());
+                                    let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                                    activate_tab(&window, &mut tabs, &mut active_id, first, None, tbh, auto_sleep);
+                                }
+                            }
+                            split_tab_id = None;
+                            save_session(&tabs, &store);
+                            toast = Some(("Closed other unpinned tabs".to_string(), false));
+                        }
+                        BrowserEvent::OpenTabMenu { id, x } => {
+                            if let Some(t) = tabs.iter().find(|t| t.id == id) {
+                                let logical = window.inner_size().to_logical::<f64>(window.scale_factor());
+                                let w = 272.0;
+                                let h = 410.0;
+                                let px = x.clamp(8.0, (logical.width - w - 8.0).max(8.0));
+                                let _ = overlay.set_bounds(rect(px, 36.0, w, h));
+                                let _ = overlay.set_visible(true);
+                                let _ = overlay.focus();
+                                let data = serde_json::json!({
+                                    "tab": {
+                                        "id": t.id,
+                                        "pinned": t.pinned,
+                                        "muted": t.muted,
+                                        "sleeping": t.sleeping,
+                                        "groupId": t.group_id,
+                                    },
+                                    "groups": groups,
+                                });
+                                if let Ok(j) = serde_json::to_string(&data) {
+                                    let _ = overlay.evaluate_script(&format!(
+                                        "window.fluxdlOverlay && window.fluxdlOverlay.openTabMenu({j});"
+                                    ));
+                                }
+                            }
+                            return;
+                        }
+                        BrowserEvent::OpenGroupMenu { group_id, x } => {
+                            if let Some(g) = groups.iter().find(|g| g.id == group_id) {
+                                let logical = window.inner_size().to_logical::<f64>(window.scale_factor());
+                                let w = 264.0;
+                                let h = 250.0;
+                                let px = x.clamp(8.0, (logical.width - w - 8.0).max(8.0));
+                                let _ = overlay.set_bounds(rect(px, 36.0, w, h));
+                                let _ = overlay.set_visible(true);
+                                let _ = overlay.focus();
+                                if let Ok(j) = serde_json::to_string(&serde_json::json!({ "group": g })) {
+                                    let _ = overlay.evaluate_script(&format!(
+                                        "window.fluxdlOverlay && window.fluxdlOverlay.openGroupMenu({j});"
+                                    ));
+                                }
+                            }
+                            return;
+                        }
+                        BrowserEvent::OverlayClose => {
+                            let _ = overlay.set_visible(false);
+                            return;
+                        }
+                        BrowserEvent::GroupCreateAndAdd { tab_id, name, color } => {
+                            let gid = uuid::Uuid::new_v4().to_string();
+                            groups.push(TabGroupInfo {
+                                id: gid.clone(),
+                                name: name.trim().to_string(),
+                                color,
+                                collapsed: false,
+                            });
+                            if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+                                t.group_id = Some(gid);
+                            }
+                            let _ = overlay.set_visible(false);
+                            toast = Some((format!("Added to group \"{name}\""), false));
+                        }
+                        BrowserEvent::TabAddToGroup { tab_id, group_id } => {
+                            if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+                                t.group_id = Some(group_id);
+                            }
+                            let _ = overlay.set_visible(false);
+                            toast = Some(("Tab added to group".to_string(), false));
+                        }
+                        BrowserEvent::TabUngroup { tab_id } => {
+                            if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+                                t.group_id = None;
+                            }
+                            groups.retain(|g| tabs.iter().any(|t| t.group_id.as_deref() == Some(g.id.as_str())));
+                            let _ = overlay.set_visible(false);
+                        }
+                        BrowserEvent::GroupRename { group_id, name } => {
+                            if let Some(g) = groups.iter_mut().find(|g| g.id == group_id) {
+                                g.name = name.trim().to_string();
+                            }
+                        }
+                        BrowserEvent::GroupRecolor { group_id, color } => {
+                            if let Some(g) = groups.iter_mut().find(|g| g.id == group_id) {
+                                g.color = color;
+                            }
+                        }
+                        BrowserEvent::GroupToggleCollapse { group_id } => {
+                            if let Some(g) = groups.iter_mut().find(|g| g.id == group_id) {
+                                g.collapsed = !g.collapsed;
+                            }
+                        }
+                        BrowserEvent::GroupUngroupAll { group_id } => {
+                            for t in &mut tabs {
+                                if t.group_id.as_deref() == Some(group_id.as_str()) {
+                                    t.group_id = None;
+                                }
+                            }
+                            groups.retain(|g| g.id != group_id);
+                        }
+                        BrowserEvent::GroupCloseAll { group_id } => {
+                            tabs.retain(|t| t.group_id.as_deref() != Some(group_id.as_str()) || t.pinned);
+                            groups.retain(|g| g.id != group_id);
+                            if tabs.is_empty() {
+                                if let Ok(tab) = create_tab(
+                                    next_id, &window, &mut web_context, &ctrl, &store,
+                                    daemon_port, &proxy, None, true, false, false,
+                                ) {
+                                    active_id = next_id;
+                                    next_id += 1;
+                                    tabs.push(tab);
+                                }
+                            } else if !tabs.iter().any(|t| t.id == active_id) {
+                                let fallback = tabs[0].id;
+                                let tbh = current_toolbar_height(&store.borrow());
+                                let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                                activate_tab(&window, &mut tabs, &mut active_id, fallback, None, tbh, auto_sleep);
+                            }
+                            split_tab_id = None;
+                            save_session(&tabs, &store);
+                        }
+                        BrowserEvent::OpenSwitcher => {
+                            let logical = window.inner_size().to_logical::<f64>(window.scale_factor());
+                            let w = 520.0_f64.min((logical.width - 40.0).max(280.0));
+                            let h = 420.0_f64.min((logical.height - 140.0).max(240.0));
+                            let px = ((logical.width - w) / 2.0).max(12.0);
+                            let _ = overlay.set_bounds(rect(px, 120.0, w, h));
+                            let _ = overlay.set_visible(true);
+                            let _ = overlay.focus();
+                            let t_json: Vec<serde_json::Value> = tabs
+                                .iter()
+                                .map(|t| {
+                                    let gname = t.group_id.as_ref().and_then(|gid| {
+                                        groups.iter().find(|g| &g.id == gid).map(|g| g.name.as_str())
+                                    });
+                                    serde_json::json!({
+                                        "id": t.id, "title": t.title,
+                                        "url": *t.url.borrow(), "groupName": gname,
+                                    })
+                                })
+                                .collect();
+                            let s = store.borrow();
+                            let data = serde_json::json!({
+                                "tabs": t_json,
+                                "bookmarks": s.data.bookmarks,
+                                "history": s.data.history.iter().take(40).collect::<Vec<_>>(),
+                            });
+                            if let Ok(j) = serde_json::to_string(&data) {
+                                let _ = overlay.evaluate_script(&format!(
+                                    "window.fluxdlOverlay && window.fluxdlOverlay.openSwitcher({j});"
+                                ));
+                            }
+                            return;
+                        }
+                        BrowserEvent::ToggleSplit => {
+                            let tbh = current_toolbar_height(&store.borrow());
+                            let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                            if split_tab_id.is_some() {
+                                split_tab_id = None;
+                                toast = Some(("Split View closed".to_string(), false));
+                            } else if let Some(other) = tabs.iter().find(|t| t.id != active_id).map(|t| t.id) {
+                                split_tab_id = Some(other);
+                                toast = Some(("Split View active (Alt+S to close)".to_string(), false));
+                            } else {
+                                toast = Some(("Open a second tab for Split View".to_string(), false));
+                            }
+                            layout_tabs(&window, &mut tabs, active_id, split_tab_id, tbh, auto_sleep);
+                        }
+                        BrowserEvent::ToggleSplitWith(id) => {
+                            let tbh = current_toolbar_height(&store.borrow());
+                            let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                            if id != active_id && tabs.iter().any(|t| t.id == id) {
+                                split_tab_id = Some(id);
+                                layout_tabs(&window, &mut tabs, active_id, split_tab_id, tbh, auto_sleep);
+                                toast = Some(("Split View active".to_string(), false));
+                            }
+                        }
+                        BrowserEvent::ToggleAlwaysOnTop => {
+                            always_on_top = !always_on_top;
+                            window.set_always_on_top(always_on_top);
+                            toast = Some((
+                                if always_on_top { "Window pinned on top" } else { "Always on top off" }.to_string(),
+                                false,
+                            ));
+                        }
+                        BrowserEvent::ZoomIn | BrowserEvent::ZoomOut | BrowserEvent::ZoomReset => {
+                            let delta = match ev {
+                                BrowserEvent::ZoomIn => 0.1,
+                                BrowserEvent::ZoomOut => -0.1,
+                                _ => 0.0,
+                            };
+                            if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                let url = tab.url.borrow().clone();
+                                if let Some(host) = url_host(&url) {
+                                    let next = if delta == 0.0 {
+                                        1.0
+                                    } else {
+                                        store.borrow().get_site_zoom(&host) + delta
+                                    };
+                                    let clamped = store.borrow_mut().set_site_zoom(&host, next);
+                                    apply_tab_zoom(tab, clamped);
+                                    toast = Some((format!("Zoom {}%", (clamped * 100.0).round() as i64), false));
+                                }
+                            }
+                        }
+                        BrowserEvent::BurnAll => {
+                            let _ = overlay.set_visible(false);
+                            for t in &tabs {
+                                delete_all_cookies(t);
+                            }
+                            store.borrow_mut().clear_history();
+                            tabs.retain(|t| t.pinned);
+                            groups.clear();
+                            split_tab_id = None;
+                            if let Ok(tab) = create_tab(
+                                next_id, &window, &mut web_context, &ctrl, &store,
+                                daemon_port, &proxy, None, true, false, false,
+                            ) {
+                                active_id = next_id;
+                                next_id += 1;
+                                tabs.push(tab);
+                            }
+                            let tbh = current_toolbar_height(&store.borrow());
+                            layout_tabs(&window, &mut tabs, active_id, None, tbh, false);
+                            save_session(&tabs, &store);
+                            toast = Some(("Burned: history, cookies & non-pinned tabs wiped".to_string(), false));
                         }
                         BrowserEvent::TogglePinActive => {
                             if let Some(tab) = tabs.iter_mut().find(|t| t.id == active_id) {
@@ -1985,8 +2689,9 @@ mod gui {
                                     }
                                 } else if expired.contains(&active_id) {
                                     let fallback = tabs[0].id;
+                                    let tbh = current_toolbar_height(&store.borrow());
                                     let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
-                                    activate_tab(&mut tabs, &mut active_id, fallback, auto_sleep);
+                                    activate_tab(&window, &mut tabs, &mut active_id, fallback, split_tab_id, tbh, auto_sleep);
                                 }
                                 toast = Some((
                                     format!("{} Ember tab(s) burned & cleared", expired.len()),
@@ -2030,8 +2735,9 @@ mod gui {
                                     } else if active_id == id {
                                         let fallback_idx = pos.min(tabs.len() - 1);
                                         let next_tid = tabs[fallback_idx].id;
+                                        let tbh = current_toolbar_height(&store.borrow());
                                         let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
-                                        activate_tab(&mut tabs, &mut active_id, next_tid, auto_sleep);
+                                        activate_tab(&window, &mut tabs, &mut active_id, next_tid, split_tab_id, tbh, auto_sleep);
                                     }
                                     save_session(&tabs, &store);
                                 }
@@ -2055,7 +2761,7 @@ mod gui {
                             if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
                                 let url = tab.url.borrow().clone();
                                 if is_internal_page(&url) {
-                                    render_internal_page(tab, &store.borrow(), &ctrl.borrow());
+                                    render_internal_page(tab, &store.borrow(), &ctrl.borrow(), selected_bm_folder.as_deref());
                                 } else {
                                     let _ = tab.webview.evaluate_script("location.reload();");
                                 }
@@ -2092,8 +2798,9 @@ mod gui {
                                 .find(|t| t.url.borrow().as_str() == INTERNAL_DOWNLOADS)
                             {
                                 let eid = existing.id;
+                                let tbh = current_toolbar_height(&store.borrow());
                                 let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
-                                activate_tab(&mut tabs, &mut active_id, eid, auto_sleep);
+                                activate_tab(&window, &mut tabs, &mut active_id, eid, split_tab_id, tbh, auto_sleep);
                             } else if let Ok(tab) = create_tab(
                                 next_id,
                                 &window,
@@ -2130,22 +2837,25 @@ mod gui {
                             }
                             for t in &tabs {
                                 if t.url.borrow().as_str() == INTERNAL_DOWNLOADS {
-                                    render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                    render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                                 }
                             }
                             return;
                         }
-                        BrowserEvent::DlAdd { url, mode } => {
+                        BrowserEvent::DlAdd { url, mode, video_quality } => {
                             let parsed_mode = match mode.as_str() {
                                 "video" => AddMode::Video,
                                 "http" => AddMode::Http,
                                 "torrent" => AddMode::Torrent,
                                 _ => AddMode::Auto,
                             };
+                            let q = video_quality
+                                .or_else(|| Some(store.borrow().data.settings.video_quality.clone()));
                             maybe_start_daemon(daemon_port);
                             forward_to_daemon_with_mode(
                                 url,
                                 parsed_mode,
+                                q,
                                 "download".to_string(),
                                 proxy.clone(),
                             );
@@ -2197,14 +2907,16 @@ mod gui {
                             if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
                                 let url = tab.url.borrow().clone();
                                 if url.starts_with("http://") || url.starts_with("https://") {
+                                    let q = store.borrow().data.settings.video_quality.clone();
                                     forward_to_daemon_with_mode(
                                         url,
                                         AddMode::Video,
-                                        "fast video (8x)".to_string(),
+                                        Some(q.clone()),
+                                        format!("fast video ({q})"),
                                         proxy.clone(),
                                     );
                                     toast = Some((
-                                        "Sending video to FluxDL fast downloader...".to_string(),
+                                        format!("Sending video ({q}) to FluxDL..."),
                                         false,
                                     ));
                                 } else {
@@ -2216,13 +2928,27 @@ mod gui {
                             }
                         }
                         BrowserEvent::OpenInternal(page) => {
+                            if page != INTERNAL_BOOKMARKS {
+                                selected_bm_folder = None;
+                            }
                             if let Some(tab) = tabs.iter_mut().find(|t| t.id == active_id) {
                                 *tab.url.borrow_mut() = page.clone();
                                 *tab.expect_internal_data.borrow_mut() = true;
                                 let (html, title) = internal_html(&page);
                                 tab.title = title.to_string();
                                 let _ = tab.webview.load_html(html);
-                                render_internal_page(tab, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(tab, &store.borrow(), &ctrl.borrow(), selected_bm_folder.as_deref());
+                            }
+                        }
+                        BrowserEvent::OpenBookmarkFolder(folder) => {
+                            selected_bm_folder = Some(folder);
+                            if let Some(tab) = tabs.iter_mut().find(|t| t.id == active_id) {
+                                *tab.url.borrow_mut() = INTERNAL_BOOKMARKS.to_string();
+                                *tab.expect_internal_data.borrow_mut() = true;
+                                let (html, title) = internal_html(INTERNAL_BOOKMARKS);
+                                tab.title = title.to_string();
+                                let _ = tab.webview.load_html(html);
+                                render_internal_page(tab, &store.borrow(), &ctrl.borrow(), selected_bm_folder.as_deref());
                             }
                         }
                         BrowserEvent::ToggleShields => {
@@ -2273,22 +2999,55 @@ mod gui {
                                 }
                             }
                         }
-                        BrowserEvent::AddBookmark { url, title } => {
-                            let resolved =
-                                BrowserController::resolve_omnibox_input_with(
-                                    &url,
-                                    store.borrow().data.settings.search_engine,
-                                );
-                            store.borrow_mut().add_bookmark(resolved, title);
+                        BrowserEvent::AddBookmark { url, title, folder } => {
+                            let resolved = BrowserController::resolve_omnibox_input_custom(
+                                &url,
+                                store.borrow().data.settings.search_engine,
+                                store.borrow().data.settings.custom_search_template.as_deref(),
+                            );
+                            store.borrow_mut().add_bookmark_in_folder(resolved, title, folder);
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), selected_bm_folder.as_deref());
                             }
                             toast = Some(("Bookmark added".to_string(), false));
+                        }
+                        BrowserEvent::AddBookmarkFolder(name) => {
+                            let ok = store.borrow_mut().add_bookmark_folder(&name);
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), Some(&name));
+                            }
+                            toast = Some((
+                                if ok { format!("Created folder \"{name}\"") } else { "Folder already exists".to_string() },
+                                !ok,
+                            ));
+                        }
+                        BrowserEvent::RenameBookmarkFolder { old_name, new_name } => {
+                            store.borrow_mut().rename_bookmark_folder(&old_name, &new_name);
+                            selected_bm_folder = Some(new_name.clone());
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), selected_bm_folder.as_deref());
+                            }
+                            toast = Some((format!("Renamed folder to \"{new_name}\""), false));
+                        }
+                        BrowserEvent::DeleteBookmarkFolder(name) => {
+                            store.borrow_mut().delete_bookmark_folder(&name);
+                            selected_bm_folder = None;
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
+                            }
+                            toast = Some(("Folder deleted (bookmarks moved to Unfiled)".to_string(), false));
+                        }
+                        BrowserEvent::MoveBookmarkFolder { id, folder } => {
+                            store.borrow_mut().move_bookmark_to_folder(&id, folder);
+                            for t in &tabs {
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), selected_bm_folder.as_deref());
+                            }
+                            toast = Some(("Bookmark moved".to_string(), false));
                         }
                         BrowserEvent::RemoveBookmark(id) => {
                             store.borrow_mut().remove_bookmark(&id);
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), selected_bm_folder.as_deref());
                             }
                         }
                         BrowserEvent::ExportBookmarks => {
@@ -2317,7 +3076,7 @@ mod gui {
                         BrowserEvent::ImportBookmarks(html) => {
                             let added = store.borrow_mut().import_bookmarks_html(&html);
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                             toast = Some((
                                 format!("Imported {added} new bookmark(s)"),
@@ -2327,13 +3086,13 @@ mod gui {
                         BrowserEvent::RemoveHistory(url) => {
                             store.borrow_mut().remove_history(&url);
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                         }
                         BrowserEvent::ClearHistory => {
                             store.borrow_mut().clear_history();
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                             toast = Some(("History cleared".to_string(), false));
                         }
@@ -2342,16 +3101,57 @@ mod gui {
                             let fresh = load_controller(&store.borrow());
                             *ctrl.borrow_mut() = fresh;
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                             toast = Some(("Shields allowlist reset".to_string(), false));
                         }
                         BrowserEvent::ResetTotals => {
                             store.borrow_mut().reset_privacy_totals();
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                             toast = Some(("Privacy counters reset".to_string(), false));
+                        }
+                        BrowserEvent::OpenDefaultBrowserSettings => {
+                            #[cfg(windows)]
+                            let _ = std::process::Command::new("cmd")
+                                .args(["/c", "start", "", "ms-settings:defaultapps"])
+                                .spawn();
+                            toast = Some(("Opened Windows Default Apps".to_string(), false));
+                        }
+                        BrowserEvent::CheckUpdates => {
+                            let repo = store.borrow().data.settings.update_repo.clone().unwrap_or_default();
+                            if repo.trim().is_empty() || !repo.contains('/') {
+                                toast = Some(("Set GitHub owner/repo in Settings → About first".to_string(), true));
+                            } else {
+                                let proxy_u = proxy.clone();
+                                std::thread::spawn(move || {
+                                    let url = format!("https://api.github.com/repos/{}/releases/latest", repo.trim());
+                                    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return; };
+                                    let res = rt.block_on(async {
+                                        let client = reqwest::Client::builder()
+                                            .user_agent("Kestrel-Browser/0.4.0")
+                                            .timeout(Duration::from_secs(6))
+                                            .build()?;
+                                        client.get(&url).send().await?.json::<serde_json::Value>().await
+                                    });
+                                    match res {
+                                        Ok(v) => {
+                                            let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("none");
+                                            let _ = proxy_u.send_event(BrowserEvent::Toast {
+                                                text: format!("Latest release: {tag} (current: v0.4.0)"),
+                                                warn: false,
+                                            });
+                                        }
+                                        Err(_) => {
+                                            let _ = proxy_u.send_event(BrowserEvent::Toast {
+                                                text: "Could not reach GitHub Releases API".to_string(),
+                                                warn: true,
+                                            });
+                                        }
+                                    }
+                                });
+                            }
                         }
                         BrowserEvent::ResetSettings => {
                             store.borrow_mut().reset_settings_to_default();
@@ -2360,10 +3160,9 @@ mod gui {
                             let tbh = current_toolbar_height(&store.borrow());
                             let logical = window.inner_size().to_logical::<f64>(window.scale_factor());
                             let _ = toolbar.set_bounds(rect(0.0, 0.0, logical.width, tbh));
-                            let crect = rect(0.0, tbh, logical.width, (logical.height - tbh).max(1.0));
+                            layout_tabs(&window, &mut tabs, active_id, split_tab_id, tbh, false);
                             for t in &tabs {
-                                let _ = t.webview.set_bounds(crect);
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                             toast = Some(("Settings reset to defaults".to_string(), false));
                         }
@@ -2405,7 +3204,7 @@ mod gui {
                                 c.set_disabled_hosts(store.borrow().data.disabled_shield_hosts.iter());
                             }
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                             toast = Some((format!("Loaded {rule_count} adblock rules!"), false));
                         }
@@ -2422,12 +3221,21 @@ mod gui {
                             restore_session,
                             show_bookmarks_bar,
                             clear_history_on_exit,
+                            clear_cookies_on_exit,
                             intercept_downloads,
                             download_connections,
+                            video_quality,
+                            max_download_mbps,
+                            watch_clipboard,
+                            custom_search_template,
                             home_url,
                             google_client_id,
+                            update_repo,
                         } => {
                             let conns = download_connections.clamp(1, 32);
+                            let clean_custom_search = custom_search_template
+                                .map(|v| v.trim().to_string())
+                                .filter(|v| !v.is_empty());
                             {
                                 let mut s = store.borrow_mut();
                                 s.data.settings.search_engine = search_engine;
@@ -2442,8 +3250,13 @@ mod gui {
                                 s.data.settings.restore_session = restore_session;
                                 s.data.settings.show_bookmarks_bar = show_bookmarks_bar;
                                 s.data.settings.clear_history_on_exit = clear_history_on_exit;
+                                s.data.settings.clear_cookies_on_exit = clear_cookies_on_exit;
                                 s.data.settings.intercept_downloads = intercept_downloads;
                                 s.data.settings.download_connections = conns;
+                                s.data.settings.video_quality = video_quality;
+                                s.data.settings.max_download_mbps = max_download_mbps;
+                                s.data.settings.watch_clipboard = watch_clipboard;
+                                s.data.settings.custom_search_template = clean_custom_search.clone();
                                 if let Some(h) = home_url {
                                     let trimmed = h.trim().to_string();
                                     s.data.settings.home_url = if trimmed.is_empty() {
@@ -2460,6 +3273,14 @@ mod gui {
                                         Some(trimmed)
                                     };
                                 }
+                                if let Some(repo) = update_repo {
+                                    let trimmed = repo.trim().to_string();
+                                    s.data.settings.update_repo = if trimmed.is_empty() {
+                                        None
+                                    } else {
+                                        Some(trimmed)
+                                    };
+                                }
                                 let _ = s.save();
                             }
                             if let Ok(mut cfg) = AppConfig::load_or_create() {
@@ -2469,6 +3290,7 @@ mod gui {
                             {
                                 let mut c = ctrl.borrow_mut();
                                 c.set_search_engine(search_engine);
+                                c.set_custom_search_template(clean_custom_search);
                                 c.set_global_enabled(block_ads_globally);
                                 c.set_privacy_flags(
                                     https_upgrade,
@@ -2479,10 +3301,9 @@ mod gui {
                             let tbh = current_toolbar_height(&store.borrow());
                             let logical = window.inner_size().to_logical::<f64>(window.scale_factor());
                             let _ = toolbar.set_bounds(rect(0.0, 0.0, logical.width, tbh));
-                            let crect = rect(0.0, tbh, logical.width, (logical.height - tbh).max(1.0));
+                            layout_tabs(&window, &mut tabs, active_id, split_tab_id, tbh, auto_sleep_tabs);
                             for t in &tabs {
-                                let _ = t.webview.set_bounds(crect);
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                             toast = Some(("Settings saved".to_string(), false));
                         }
@@ -2519,7 +3340,7 @@ mod gui {
                             let name = profile.name.clone();
                             store.borrow_mut().set_profile(profile);
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                             toast = Some((format!("Signed in as {name}"), false));
                         }
@@ -2534,14 +3355,14 @@ mod gui {
                             let display = profile.name.clone();
                             store.borrow_mut().set_profile(profile);
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                             toast = Some((format!("Signed in as {display}"), false));
                         }
                         BrowserEvent::SignOut => {
                             store.borrow_mut().clear_profile();
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                             toast = Some(("Signed out".to_string(), false));
                         }
@@ -2553,6 +3374,7 @@ mod gui {
                             custom_doh_url,
                             tor_socks_addr,
                             wg_socks_addr,
+                            proxy_bypass_hosts,
                         } => {
                             let wg_opt = {
                                 let t = wg_socks_addr.trim();
@@ -2568,6 +3390,9 @@ mod gui {
                             if let Some(cu) = custom_doh_url {
                                 let t = cu.trim().to_string();
                                 next_policy.custom_doh_url = if t.is_empty() { None } else { Some(t) };
+                            }
+                            if let Some(bp) = proxy_bypass_hosts {
+                                next_policy.proxy_bypass_hosts = bp.trim().to_string();
                             }
                             next_policy.tor_socks_addr = tor_socks_addr.trim().to_string();
                             next_policy.wg_socks_addr = wg_opt;
@@ -2588,7 +3413,7 @@ mod gui {
                                 toast = Some(msg);
                             }
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                         }
                         BrowserEvent::ProbeNetwork => {
@@ -2607,7 +3432,7 @@ mod gui {
                                 ));
                             }
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                         }
                         BrowserEvent::ValidateWireGuard(conf) => {
@@ -2637,7 +3462,7 @@ mod gui {
                                 }
                             }
                             for t in &tabs {
-                                render_internal_page(t, &store.borrow(), &ctrl.borrow());
+                                render_internal_page(t, &store.borrow(), &ctrl.borrow(), None);
                             }
                         }
                         BrowserEvent::TitleChanged { tab_id, title } => {
@@ -2651,13 +3476,19 @@ mod gui {
                             if let Some(tab) = tabs.iter().find(|t| t.id == tab_id) {
                                 let tab_url = tab.url.borrow().clone();
                                 if is_internal_page(&tab_url) {
-                                    render_internal_page(tab, &store.borrow(), &ctrl.borrow());
+                                    render_internal_page(tab, &store.borrow(), &ctrl.borrow(), selected_bm_folder.as_deref());
                                 } else if url.starts_with("http://") || url.starts_with("https://")
                                 {
                                     let _ = tab.webview.evaluate_script(SHORTCUT_GUARD_JS);
                                     let script = ctrl.borrow().injection_script_for(&url);
                                     if !script.is_empty() {
                                         let _ = tab.webview.evaluate_script(&script);
+                                    }
+                                    if let Some(host) = url_host(&url) {
+                                        let z = store.borrow().get_site_zoom(&host);
+                                        if (z - 1.0).abs() > 0.01 {
+                                            apply_tab_zoom(tab, z);
+                                        }
                                     }
                                     if !tab.incognito {
                                         store.borrow_mut().record_visit(&url, &tab.title);
@@ -2686,7 +3517,10 @@ mod gui {
                         &toolbar,
                         &window,
                         &tabs,
+                        &groups,
                         active_id,
+                        split_tab_id.is_some(),
+                        always_on_top,
                         &ctrl.borrow(),
                         &store.borrow(),
                         toast.as_ref().map(|(m, w)| (m.as_str(), *w)),
@@ -2700,15 +3534,8 @@ mod gui {
                     let logical = size.to_logical::<f64>(scale);
                     let tbh = current_toolbar_height(&store.borrow());
                     let _ = toolbar.set_bounds(rect(0.0, 0.0, logical.width, tbh));
-                    let content_rect = rect(
-                        0.0,
-                        tbh,
-                        logical.width,
-                        (logical.height - tbh).max(1.0),
-                    );
-                    for t in &tabs {
-                        let _ = t.webview.set_bounds(content_rect);
-                    }
+                    let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                    layout_tabs(&window, &mut tabs, active_id, split_tab_id, tbh, auto_sleep);
                 }
                 Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
@@ -2718,7 +3545,16 @@ mod gui {
                     if store.borrow().data.settings.clear_history_on_exit {
                         store.borrow_mut().clear_history();
                     }
-                    let _ = store.borrow().save();
+                    if store.borrow().data.settings.clear_cookies_on_exit {
+                        for t in &tabs {
+                            delete_all_cookies(t);
+                        }
+                    }
+                    {
+                        let mut s = store.borrow_mut();
+                        s.data.clean_exit = true;
+                        let _ = s.save();
+                    }
                     if let Some(aegis) = AEGIS.get() {
                         aegis.handle.shutdown();
                     }

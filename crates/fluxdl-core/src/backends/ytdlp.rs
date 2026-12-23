@@ -25,6 +25,15 @@ fn has_tool_on_path(name: &str) -> bool {
 }
 
 pub fn build_fast_ytdlp_args(url: &str, dest_dir: &std::path::Path, use_aria2c: bool) -> Vec<String> {
+    build_fast_ytdlp_args_with_quality(url, dest_dir, use_aria2c, None)
+}
+
+pub fn build_fast_ytdlp_args_with_quality(
+    url: &str,
+    dest_dir: &std::path::Path,
+    use_aria2c: bool,
+    quality: Option<&str>,
+) -> Vec<String> {
     let mut args = vec![
         "--newline".to_string(),
         "--progress".to_string(),
@@ -39,11 +48,25 @@ pub fn build_fast_ytdlp_args(url: &str, dest_dir: &std::path::Path, use_aria2c: 
         "10".to_string(),
         "--fragment-retries".to_string(),
         "10".to_string(),
-        "-f".to_string(),
-        "bv*+ba/b".to_string(),
-        "--merge-output-format".to_string(),
-        "mp4".to_string(),
     ];
+
+    match quality.map(str::trim).unwrap_or("best") {
+        "audio_mp3" => {
+            args.extend(["-x", "--audio-format", "mp3", "--audio-quality", "0"].into_iter().map(str::to_string));
+        }
+        "1080p" => {
+            args.extend(["-f", "bv*[height<=1080]+ba/b[height<=1080]/b", "--merge-output-format", "mp4"].into_iter().map(str::to_string));
+        }
+        "720p" => {
+            args.extend(["-f", "bv*[height<=720]+ba/b[height<=720]/b", "--merge-output-format", "mp4"].into_iter().map(str::to_string));
+        }
+        "480p" => {
+            args.extend(["-f", "bv*[height<=480]+ba/b[height<=480]/b", "--merge-output-format", "mp4"].into_iter().map(str::to_string));
+        }
+        _ => {
+            args.extend(["-f", "bv*+ba/b", "--merge-output-format", "mp4"].into_iter().map(str::to_string));
+        }
+    }
 
     if use_aria2c {
         args.push("--downloader".to_string());
@@ -67,10 +90,23 @@ pub async fn download_video<F>(
 where
     F: Fn(YtDlpProgress) + Send + Sync + 'static,
 {
+    download_video_with_quality(url, dest_dir, None, cancel, on_progress).await
+}
+
+pub async fn download_video_with_quality<F>(
+    url: String,
+    dest_dir: PathBuf,
+    quality: Option<String>,
+    cancel: CancellationToken,
+    on_progress: F,
+) -> Result<Option<PathBuf>>
+where
+    F: Fn(YtDlpProgress) + Send + Sync + 'static,
+{
     tokio::fs::create_dir_all(&dest_dir).await?;
 
     let use_aria2c = has_tool_on_path("aria2c");
-    let args = build_fast_ytdlp_args(&url, &dest_dir, use_aria2c);
+    let args = build_fast_ytdlp_args_with_quality(&url, &dest_dir, use_aria2c, quality.as_deref());
 
     let mut child = Command::new("yt-dlp")
         .args(&args)
@@ -213,5 +249,9 @@ mod tests {
         assert!(args.contains(&"8".to_string()));
         assert!(args.contains(&"--http-chunk-size".to_string()));
         assert!(args.contains(&"aria2c".to_string()));
+        let audio = build_fast_ytdlp_args_with_quality("https://youtu.be/abc", std::path::Path::new("./dl"), false, Some("audio_mp3"));
+        assert!(audio.contains(&"mp3".to_string()));
+        let hd = build_fast_ytdlp_args_with_quality("https://youtu.be/abc", std::path::Path::new("./dl"), false, Some("720p"));
+        assert!(hd.iter().any(|a| a.contains("height<=720")));
     }
 }

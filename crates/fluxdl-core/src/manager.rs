@@ -93,7 +93,8 @@ impl DownloadManager {
         let dest_dir = req.dest_dir.unwrap_or(cfg.download_dir);
         let conns = req.connections.unwrap_or(cfg.max_http_connections);
 
-        let task = DownloadTask::new(req.url.trim().to_string(), protocol, dest_dir);
+        let mut task = DownloadTask::new(req.url.trim().to_string(), protocol, dest_dir);
+        task.video_quality = req.video_quality;
         let id = task.id;
         {
             self.inner.tasks.write().await.insert(id, task.clone());
@@ -244,9 +245,10 @@ impl DownloadManager {
                 }
                 Protocol::Video => {
                     let m = mgr.clone();
-                    let res = ytdlp::download_video(
+                    let res = ytdlp::download_video_with_quality(
                         task.url.clone(),
                         task.dest_dir.clone(),
+                        task.video_quality.clone(),
                         cancel.clone(),
                         move |p| {
                             let m = m.clone();

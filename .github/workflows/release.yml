@@ -1,0 +1,49 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Kestrel browser (release)
+        run: cargo build --release -p fluxdl-browser --features gui
+
+      - name: Build FluxDL daemon with BitTorrent (release)
+        run: cargo build --release -p fluxdl-daemon --features torrent
+
+      - name: Package zip and SHA-256
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $dist = "dist/Kestrel-$tag-windows-x64"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item "target/release/fluxdl-browser.exe" "$dist/"
+          Copy-Item "target/release/fluxdl.exe" "$dist/"
+          if (Test-Path "target/release/WebView2Loader.dll") {
+            Copy-Item "target/release/WebView2Loader.dll" "$dist/"
+          }
+          Copy-Item -Recurse "extension" "$dist/extension"
+          Copy-Item "README.md", "LICENSE-MIT", "CHANGELOG.md" "$dist/"
+          $zip = "dist/Kestrel-$tag-windows-x64.zip"
+          Compress-Archive -Path "$dist/*" -DestinationPath $zip -Force
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  Kestrel-$tag-windows-x64.zip" | Out-File -Encoding ascii "$zip.sha256"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/*.sha256
+          generate_release_notes: true

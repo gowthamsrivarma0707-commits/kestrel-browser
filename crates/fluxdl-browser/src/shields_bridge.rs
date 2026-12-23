@@ -12,6 +12,8 @@ pub const INTERNAL_SETTINGS: &str = "fluxdl://settings";
 pub const INTERNAL_LOGIN: &str = "fluxdl://login";
 pub const INTERNAL_NETWORK: &str = "fluxdl://network";
 pub const INTERNAL_DOWNLOADS: &str = "fluxdl://downloads";
+pub const INTERNAL_CHECK: &str = "fluxdl://check";
+pub const INTERNAL_ABOUT: &str = "fluxdl://about";
 
 pub fn is_internal_page(url: &str) -> bool {
     matches!(
@@ -23,6 +25,8 @@ pub fn is_internal_page(url: &str) -> bool {
             | INTERNAL_LOGIN
             | INTERNAL_NETWORK
             | INTERNAL_DOWNLOADS
+            | INTERNAL_CHECK
+            | INTERNAL_ABOUT
     )
 }
 
@@ -51,6 +55,7 @@ pub enum BrowserAction {
 pub struct BrowserController {
     shields: Shields,
     search_engine: SearchEngine,
+    custom_search_template: Option<String>,
     global_enabled: bool,
     https_upgrade: bool,
     strip_trackers: bool,
@@ -62,6 +67,7 @@ impl BrowserController {
         Self {
             shields: Shields::new(engine),
             search_engine: SearchEngine::Brave,
+            custom_search_template: None,
             global_enabled: true,
             https_upgrade: true,
             strip_trackers: true,
@@ -71,6 +77,13 @@ impl BrowserController {
 
     pub fn set_search_engine(&mut self, engine: SearchEngine) {
         self.search_engine = engine;
+    }
+
+    pub fn set_custom_search_template(&mut self, template: Option<String>) {
+        self.custom_search_template = template.filter(|t| {
+            let s = t.trim();
+            s.starts_with("https://") && s.contains("{query}")
+        });
     }
 
     pub fn set_global_enabled(&mut self, enabled: bool) {
@@ -106,6 +119,14 @@ impl BrowserController {
     }
 
     pub fn resolve_omnibox_input_with(raw: &str, engine: SearchEngine) -> String {
+        Self::resolve_omnibox_input_custom(raw, engine, None)
+    }
+
+    pub fn resolve_omnibox_input_custom(
+        raw: &str,
+        engine: SearchEngine,
+        custom_template: Option<&str>,
+    ) -> String {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed == INTERNAL_NEWTAB {
             return INTERNAL_NEWTAB.to_string();
@@ -122,10 +143,38 @@ impl BrowserController {
         {
             return trimmed.to_string();
         }
+        // Search keyword bangs (!gh, !yt, !w, !rs, !ddg, !g, !b, !sp, !r, !so)
+        if let Some((bang, rest)) = trimmed.split_once(' ') {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize(rest.trim().as_bytes()).collect();
+            let target = match bang.to_ascii_lowercase().as_str() {
+                "!gh" => Some(format!("https://github.com/search?q={encoded}")),
+                "!yt" => Some(format!("https://www.youtube.com/results?search_query={encoded}")),
+                "!w" => Some(format!("https://en.wikipedia.org/w/index.php?search={encoded}")),
+                "!rs" => Some(format!("https://crates.io/search?q={encoded}")),
+                "!docs" => Some(format!("https://docs.rs/releases/search?query={encoded}")),
+                "!ddg" => Some(format!("https://duckduckgo.com/?q={encoded}")),
+                "!g" => Some(format!("https://www.google.com/search?q={encoded}")),
+                "!b" => Some(format!("https://search.brave.com/search?q={encoded}")),
+                "!sp" => Some(format!("https://www.startpage.com/sp/search?query={encoded}")),
+                "!r" => Some(format!("https://www.reddit.com/search/?q={encoded}")),
+                "!so" => Some(format!("https://stackoverflow.com/search?q={encoded}")),
+                _ => None,
+            };
+            if let Some(url) = target {
+                return url;
+            }
+        }
         if trimmed.contains('.') && !trimmed.contains(' ') {
             return format!("https://{trimmed}");
         }
         let encoded: String = url::form_urlencoded::byte_serialize(trimmed.as_bytes()).collect();
+        if let Some(tpl) = custom_template
+            .map(str::trim)
+            .filter(|t| t.starts_with("https://") && t.contains("{query}"))
+        {
+            return tpl.replace("{query}", &encoded);
+        }
         engine.template().replace("{query}", &encoded)
     }
 
@@ -135,7 +184,11 @@ impl BrowserController {
     }
 
     pub fn handle_navigation(&mut self, raw_input: &str) -> BrowserAction {
-        let resolved = Self::resolve_omnibox_input_with(raw_input, self.search_engine);
+        let resolved = Self::resolve_omnibox_input_custom(
+            raw_input,
+            self.search_engine,
+            self.custom_search_template.as_deref(),
+        );
         if is_internal_page(&resolved) {
             return BrowserAction::ShowInternal { page: resolved };
         }
@@ -246,6 +299,22 @@ mod tests {
         );
         assert!(BrowserController::resolve_omnibox_input("rust adblock")
             .starts_with("https://search.brave.com/search?q="));
+        assert_eq!(
+            BrowserController::resolve_omnibox_input("!gh kestrel"),
+            "https://github.com/search?q=kestrel"
+        );
+        assert_eq!(
+            BrowserController::resolve_omnibox_input("!yt rust tutorial"),
+            "https://www.youtube.com/results?search_query=rust+tutorial"
+        );
+        assert_eq!(
+            BrowserController::resolve_omnibox_input_custom(
+                "privacy",
+                SearchEngine::Brave,
+                Some("https://kagi.com/search?q={query}")
+            ),
+            "https://kagi.com/search?q=privacy"
+        );
     }
 
     #[test]

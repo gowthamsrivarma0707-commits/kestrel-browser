@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kestrel Overlay</title>
+<style>
+  :root {
+    --bg: #181b22; --card: #20242e; --hover: rgba(255,255,255,0.08);
+    --border: rgba(255,255,255,0.14); --text: #f3f4f6; --muted: #9ca3af;
+    --accent: #fb542b; --danger: #fca5a5;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 12px;
+  }
+  .panel { display: none; flex-direction: column; height: 100%; padding: 8px; overflow-y: auto; }
+  .panel.active { display: flex; }
+  .sep { height: 1px; background: var(--border); margin: 5px 4px; }
+  .hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 4px 8px 6px; font-size: 11px; font-weight: 700;
+    letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted);
+  }
+  .close-x {
+    background: transparent; border: none; color: var(--muted); cursor: pointer;
+    font-size: 15px; line-height: 1; padding: 0 4px; border-radius: 4px;
+  }
+  .close-x:hover { background: var(--hover); color: #fff; }
+  .item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    width: 100%; padding: 7px 10px; border-radius: 8px; border: none;
+    background: transparent; color: var(--text); font-size: 12.5px; cursor: pointer;
+    text-align: left;
+  }
+  .item:hover { background: var(--hover); }
+  .item.danger { color: var(--danger); }
+  .item .sub { font-size: 11px; color: var(--muted); }
+  .group-row { display: flex; align-items: center; gap: 7px; }
+  .gdot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
+  .colors { display: flex; gap: 6px; padding: 4px 8px; flex-wrap: wrap; }
+  .cdot {
+    width: 18px; height: 18px; border-radius: 50%; cursor: pointer;
+    border: 2px solid transparent; transition: transform 100ms ease;
+  }
+  .cdot:hover { transform: scale(1.12); }
+  .cdot.sel { border-color: #fff; }
+  .inline-form { display: flex; gap: 6px; padding: 4px 6px; }
+  input[type="text"] {
+    flex: 1; min-width: 0; padding: 6px 9px; border-radius: 7px;
+    border: 1px solid var(--border); background: #0e1016; color: var(--text);
+    font-size: 12px; outline: none;
+  }
+  input[type="text"]:focus { border-color: var(--accent); }
+  .btn {
+    padding: 6px 10px; border-radius: 7px; border: none;
+    background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .btn.ghost { background: rgba(255,255,255,0.06); color: var(--text); border: 1px solid var(--border); }
+  .sw-input { margin: 2px 4px 8px; padding: 9px 11px !important; font-size: 13px !important; }
+  .sw-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+  .sw-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    width: 100%; padding: 8px 10px; border-radius: 8px; border: none;
+    background: transparent; color: var(--text); cursor: pointer; text-align: left;
+  }
+  .sw-item:hover { background: var(--hover); }
+  .sw-meta { min-width: 0; flex: 1; }
+  .sw-title { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sw-url { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge {
+    font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 999px;
+    background: rgba(255,255,255,0.08); color: var(--muted); flex: 0 0 auto;
+    text-transform: uppercase;
+  }
+</style>
+</head>
+<body>
+  <!-- Tab right-click context menu -->
+  <div class="panel" id="tabMenu">
+    <div class="hdr">
+      <span>Tab Actions</span>
+      <button class="close-x" onclick="closeMenu()">&times;</button>
+    </div>
+    <button class="item" id="tmAddGroupToggle"><span>Add tab to group</span><span class="sub">&#9656;</span></button>
+    <div id="groupSection" style="display:none; background: rgba(0,0,0,0.22); border-radius: 9px; padding: 5px 4px; margin: 2px 0;">
+      <div id="existingGroups"></div>
+      <div class="inline-form">
+        <input type="text" id="newGroupName" placeholder="Group name (e.g. Work)" maxlength="24" />
+        <button class="btn" id="createGroupBtn">Add</button>
+      </div>
+      <div class="colors" id="colorPicker"></div>
+    </div>
+    <button class="item" id="tmRemoveGroup" style="display:none"><span>Remove from group</span></button>
+    <div class="sep"></div>
+    <button class="item" id="tmPin"><span>Pin tab</span><span class="sub">Alt+P</span></button>
+    <button class="item" id="tmMute"><span>Mute site</span><span class="sub">Alt+M</span></button>
+    <button class="item" id="tmDuplicate"><span>Duplicate tab</span></button>
+    <button class="item" id="tmSplit"><span>Open in Split View</span><span class="sub">Alt+S</span></button>
+    <button class="item" id="tmSleep"><span>Sleep / Wake tab</span></button>
+    <div class="sep"></div>
+    <button class="item" id="tmCloseOthers"><span>Close other tabs</span></button>
+    <button class="item danger" id="tmClose"><span>Close tab</span><span class="sub">Ctrl+W</span></button>
+  </div>
+
+  <!-- Group pill right-click menu -->
+  <div class="panel" id="groupMenu">
+    <div class="hdr">
+      <span>Tab Group</span>
+      <button class="close-x" onclick="closeMenu()">&times;</button>
+    </div>
+    <div class="inline-form">
+      <input type="text" id="gmName" placeholder="Rename group" maxlength="24" />
+      <button class="btn" id="gmRenameBtn">Save</button>
+    </div>
+    <div class="colors" id="gmColors"></div>
+    <div class="sep"></div>
+    <button class="item" id="gmCollapse"><span>Collapse / Expand</span></button>
+    <button class="item" id="gmUngroup"><span>Ungroup tabs</span></button>
+    <button class="item danger" id="gmCloseAll"><span>Close group tabs</span></button>
+  </div>
+
+  <!-- Quick Switcher (Ctrl+Shift+A) -->
+  <div class="panel" id="switcher">
+    <div class="hdr">
+      <span>Quick Switcher (Tabs, Bookmarks &amp; History)</span>
+      <button class="close-x" onclick="closeMenu()">&times;</button>
+    </div>
+    <input type="text" class="sw-input" id="swQuery" placeholder="Type to search tabs, bookmarks, folders, or history..." autofocus />
+    <div class="sw-list" id="swList"></div>
+  </div>
+
+<script>
+  const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
+  const closeMenu = () => send({ type: "overlay_close" });
+  const COLORS = [
+    ["orange", "#fb923c"], ["blue", "#38bdf8"], ["green", "#4ade80"], ["purple", "#c084fc"],
+    ["red", "#f87171"], ["yellow", "#facc15"], ["pink", "#f472b6"], ["grey", "#94a3b8"]
+  ];
+  let selectedColor = "blue";
+  let currentTabId = 0;
+  let currentGroupId = "";
+  let swData = { tabs: [], bookmarks: [], history: [] };
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); closeMenu(); }
+  });
+
+  function showPanel(id) {
+    document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === id));
+  }
+
+  function renderColors(elId, active, onPick) {
+    const el = document.getElementById(elId);
+    el.innerHTML = "";
+    COLORS.forEach(([key, hex]) => {
+      const d = document.createElement("button");
+      d.type = "button";
+      d.className = "cdot" + (key === active ? " sel" : "");
+      d.style.background = hex;
+      d.title = key;
+      d.onclick = () => onPick(key);
+      el.appendChild(d);
+    });
+  }
+
+  document.getElementById("tmAddGroupToggle").onclick = () => {
+    const sec = document.getElementById("groupSection");
+    const open = sec.style.display === "none";
+    sec.style.display = open ? "block" : "none";
+    if (open) document.getElementById("newGroupName").focus();
+  };
+  document.getElementById("createGroupBtn").onclick = () => {
+    const name = document.getElementById("newGroupName").value.trim() || "Group";
+    send({ type: "group_create_and_add", tab_id: currentTabId, name, color: selectedColor });
+  };
+  document.getElementById("newGroupName").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      document.getElementById("createGroupBtn").click();
+    }
+  });
+  document.getElementById("tmRemoveGroup").onclick = () => send({ type: "tab_ungroup", tab_id: currentTabId });
+  document.getElementById("tmPin").onclick = () => { send({ type: "toggle_pin_id", id: currentTabId }); closeMenu(); };
+  document.getElementById("tmMute").onclick = () => { send({ type: "toggle_mute_id", id: currentTabId }); closeMenu(); };
+  document.getElementById("tmDuplicate").onclick = () => { send({ type: "duplicate_tab", id: currentTabId }); closeMenu(); };
+  document.getElementById("tmSplit").onclick = () => { send({ type: "toggle_split_with", id: currentTabId }); closeMenu(); };
+  document.getElementById("tmSleep").onclick = () => { send({ type: "toggle_sleep_id", id: currentTabId }); closeMenu(); };
+  document.getElementById("tmCloseOthers").onclick = () => { send({ type: "close_other_tabs", id: currentTabId }); closeMenu(); };
+  document.getElementById("tmClose").onclick = () => { send({ type: "close_tab", id: currentTabId }); closeMenu(); };
+
+  document.getElementById("gmRenameBtn").onclick = () => {
+    const name = document.getElementById("gmName").value.trim();
+    if (!name) return;
+    send({ type: "group_rename", group_id: currentGroupId, name });
+    closeMenu();
+  };
+  document.getElementById("gmCollapse").onclick = () => { send({ type: "group_toggle_collapse", group_id: currentGroupId }); closeMenu(); };
+  document.getElementById("gmUngroup").onclick = () => { send({ type: "group_ungroup_all", group_id: currentGroupId }); closeMenu(); };
+  document.getElementById("gmCloseAll").onclick = () => { send({ type: "group_close_all", group_id: currentGroupId }); closeMenu(); };
+
+  function renderSwitcher() {
+    const q = document.getElementById("swQuery").value.trim().toLowerCase();
+    const list = document.getElementById("swList");
+    list.innerHTML = "";
+    const pushItem = (title, url, badge, onClick) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sw-item";
+      btn.onclick = onClick;
+      const meta = document.createElement("div");
+      meta.className = "sw-meta";
+      const t = document.createElement("div");
+      t.className = "sw-title";
+      t.textContent = title || url;
+      const u = document.createElement("div");
+      u.className = "sw-url";
+      u.textContent = url;
+      meta.appendChild(t);
+      meta.appendChild(u);
+      const b = document.createElement("span");
+      b.className = "badge";
+      b.textContent = badge;
+      btn.appendChild(meta);
+      btn.appendChild(b);
+      list.appendChild(btn);
+    };
+    (swData.tabs || []).filter(t => !q || (t.title || "").toLowerCase().includes(q) || (t.url || "").toLowerCase().includes(q))
+      .slice(0, 12).forEach(t => pushItem(t.title, t.url, t.groupName ? "Tab · " + t.groupName : "Tab", () => {
+        send({ type: "switch_tab", id: t.id }); closeMenu();
+      }));
+    (swData.bookmarks || []).filter(b => !q || (b.title || "").toLowerCase().includes(q) || (b.url || "").toLowerCase().includes(q) || (b.folder || "").toLowerCase().includes(q))
+      .slice(0, 10).forEach(b => pushItem(b.title, b.url, b.folder ? "★ " + b.folder : "Bookmark", () => {
+        send({ type: "navigate", url: b.url }); closeMenu();
+      }));
+    if (q) {
+      (swData.history || []).filter(h => (h.title || "").toLowerCase().includes(q) || (h.url || "").toLowerCase().includes(q))
+        .slice(0, 8).forEach(h => pushItem(h.title, h.url, "History", () => {
+          send({ type: "navigate", url: h.url }); closeMenu();
+        }));
+    }
+  }
+  document.getElementById("swQuery").addEventListener("input", renderSwitcher);
+
+  window.fluxdlOverlay = {
+    openTabMenu(data) {
+      currentTabId = data.tab.id;
+      showPanel("tabMenu");
+      document.getElementById("groupSection").style.display = "none";
+      document.getElementById("newGroupName").value = "";
+      document.getElementById("tmRemoveGroup").style.display = data.tab.groupId ? "flex" : "none";
+      document.getElementById("tmPin").querySelector("span").textContent = data.tab.pinned ? "Unpin tab" : "Pin tab";
+      document.getElementById("tmMute").querySelector("span").textContent = data.tab.muted ? "Unmute tab" : "Mute tab";
+      document.getElementById("tmSleep").querySelector("span").textContent = data.tab.sleeping ? "Wake tab" : "Put tab to sleep";
+      const eg = document.getElementById("existingGroups");
+      eg.innerHTML = "";
+      (data.groups || []).forEach(g => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "item";
+        b.onclick = () => send({ type: "tab_add_to_group", tab_id: currentTabId, group_id: g.id });
+        const row = document.createElement("span");
+        row.className = "group-row";
+        const dot = document.createElement("span");
+        dot.className = "gdot";
+        dot.style.background = (COLORS.find(c => c[0] === g.color) || COLORS[1])[1];
+        const lbl = document.createElement("span");
+        lbl.textContent = g.name;
+        row.appendChild(dot);
+        row.appendChild(lbl);
+        b.appendChild(row);
+        eg.appendChild(b);
+      });
+      const pickTabColor = (c) => {
+        selectedColor = c;
+        renderColors("colorPicker", selectedColor, pickTabColor);
+      };
+      renderColors("colorPicker", selectedColor, pickTabColor);
+    },
+    openGroupMenu(data) {
+      currentGroupId = data.group.id;
+      showPanel("groupMenu");
+      document.getElementById("gmName").value = data.group.name;
+      document.getElementById("gmCollapse").querySelector("span").textContent =
+        data.group.collapsed ? "Expand group" : "Collapse group";
+      const paint = (c) => {
+        send({ type: "group_recolor", group_id: currentGroupId, color: c });
+        renderColors("gmColors", c, paint);
+      };
+      renderColors("gmColors", data.group.color, paint);
+    },
+    openSwitcher(data) {
+      swData = data || { tabs: [], bookmarks: [], history: [] };
+      showPanel("switcher");
+      const q = document.getElementById("swQuery");
+      q.value = "";
+      renderSwitcher();
+      setTimeout(() => q.focus(), 20);
+    }
+  };
+</script>
+</body>
+</html>

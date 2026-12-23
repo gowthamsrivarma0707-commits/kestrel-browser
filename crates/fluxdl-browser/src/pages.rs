@@ -114,6 +114,7 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
       <button id="openHistory">History</button>
       <button id="openBookmarks">Bookmarks</button>
       <button id="openNetwork">Tor / VPN</button>
+      <button id="openCheck">Leak Check</button>
       <button id="openSettings">Settings</button>
       <button id="openLogin">Account</button>
       <button id="openDownloads">FluxDL Downloads</button>
@@ -131,6 +132,7 @@ pub const NEWTAB_HTML: &str = r##"<!doctype html>
   document.getElementById("openHistory").onclick = () => send({ type: "page_navigate", url: "fluxdl://history" });
   document.getElementById("openBookmarks").onclick = () => send({ type: "page_navigate", url: "fluxdl://bookmarks" });
   document.getElementById("openNetwork").onclick = () => send({ type: "page_navigate", url: "fluxdl://network" });
+  document.getElementById("openCheck").onclick = () => send({ type: "page_navigate", url: "fluxdl://check" });
   document.getElementById("openSettings").onclick = () => send({ type: "page_navigate", url: "fluxdl://settings" });
   document.getElementById("openLogin").onclick = () => send({ type: "page_navigate", url: "fluxdl://login" });
   document.getElementById("openDownloads").onclick = () => send({ type: "page_open_downloads" });
@@ -183,17 +185,29 @@ pub const BOOKMARKS_HTML: &str = r##"<!doctype html>
   :root { --bg: #09090d; --card: rgba(24,24,32,0.85); --border: rgba(255,255,255,0.10); --text: #fafafa; --muted: #a1a1aa; --accent: #f97316; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; background: var(--bg); color: var(--text); padding: 32px 20px; }
-  .wrap { max-width: 820px; margin: 0 auto; }
+  .wrap { max-width: 900px; margin: 0 auto; }
   h1 { font-size: 26px; margin-bottom: 6px; }
-  .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
-  form { display: flex; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }
-  input { flex: 1; min-width: 200px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--text); outline: none; }
-  button { padding: 10px 16px; border-radius: 10px; border: 1px solid var(--border); background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+  .folders { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px;
+    border-radius: 999px; border: 1px solid var(--border); background: var(--card);
+    color: var(--muted); font-size: 12.5px; cursor: pointer;
+  }
+  .chip:hover { color: var(--text); }
+  .chip.active { background: rgba(249,115,22,0.18); border-color: rgba(249,115,22,0.55); color: #fdba74; font-weight: 600; }
+  .chip .cnt { font-size: 11px; opacity: 0.78; }
+  .folder-tools { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; align-items: center; }
+  form { display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }
+  input, select { padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--text); outline: none; font-size: 13px; }
+  input { flex: 1; min-width: 180px; }
+  button { padding: 9px 15px; border-radius: 10px; border: 1px solid var(--border); background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; font-size: 12.5px; }
+  button.sec { background: rgba(255,255,255,0.06); color: #f3f4f6; font-weight: 500; }
   button.ghost { background: transparent; color: var(--muted); font-weight: 500; padding: 6px 10px; }
   button.ghost:hover { color: #fca5a5; border-color: rgba(248,113,113,0.45); }
   .list { display: flex; flex-direction: column; gap: 8px; }
-  .row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--border); }
-  .meta { flex: 1; min-width: 0; cursor: pointer; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--border); flex-wrap: wrap; }
+  .meta { flex: 1; min-width: 200px; cursor: pointer; }
   .title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .url { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
   .empty { color: var(--muted); font-size: 14px; padding: 24px; text-align: center; background: var(--card); border-radius: 12px; border: 1px dashed var(--border); }
@@ -201,23 +215,36 @@ pub const BOOKMARKS_HTML: &str = r##"<!doctype html>
 </head>
 <body>
   <div class="wrap">
-    <h1>Bookmarks</h1>
-    <p class="sub">Saved locally in your FluxDL browser profile.</p>
+    <h1>Bookmarks &amp; Folders</h1>
+    <p class="sub">Organize bookmarks into folders and import/export Netscape HTML (Chrome/Brave/Edge/Firefox compatible).</p>
+
+    <div class="folders" id="folderChips"></div>
+
+    <div class="folder-tools">
+      <input id="newFolderInput" placeholder="New folder name (e.g. Work, Study)" style="max-width:260px" />
+      <button type="button" class="sec" id="addFolderBtn">+ New Folder</button>
+      <button type="button" class="sec" id="renameFolderBtn" style="display:none">Rename Folder</button>
+      <button type="button" class="ghost" id="deleteFolderBtn" style="display:none">Delete Folder</button>
+      <span style="flex:1"></span>
+      <button type="button" class="sec" id="exportBtn">Export HTML</button>
+      <button type="button" class="sec" id="importBtn">Import HTML</button>
+      <input type="file" id="importFile" accept=".html,.htm" style="display:none" />
+    </div>
+
     <form id="addForm">
       <input id="titleInput" placeholder="Title (optional)" />
       <input id="urlInput" placeholder="https://example.com" required />
+      <select id="folderSelect"></select>
       <button type="submit">Add Bookmark</button>
     </form>
-    <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;align-items:center">
-      <button type="button" id="exportBtn" style="background:rgba(255,255,255,0.06);color:#f3f4f6">Export HTML</button>
-      <button type="button" id="importBtn" style="background:rgba(255,255,255,0.06);color:#f3f4f6">Import HTML</button>
-      <input type="file" id="importFile" accept=".html,.htm" style="display:none" />
-      <span id="bmStatus" style="font-size:12px;color:#86efac"></span>
-    </div>
+
     <div class="list" id="list"></div>
   </div>
 <script>
   const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
+  let activeFolder = "__all__";
+  let lastData = { bookmarks: [], bookmarkFolders: [] };
+
   document.getElementById("exportBtn").onclick = () => send({ type: "export_bookmarks" });
   document.getElementById("importBtn").onclick = () => document.getElementById("importFile").click();
   document.getElementById("importFile").addEventListener("change", (e) => {
@@ -228,50 +255,146 @@ pub const BOOKMARKS_HTML: &str = r##"<!doctype html>
     reader.readAsText(file);
     e.target.value = "";
   });
+
+  document.getElementById("addFolderBtn").onclick = () => {
+    const name = document.getElementById("newFolderInput").value.trim();
+    if (!name) return;
+    send({ type: "add_bookmark_folder", name });
+    document.getElementById("newFolderInput").value = "";
+    activeFolder = name;
+  };
+  document.getElementById("renameFolderBtn").onclick = () => {
+    if (activeFolder === "__all__" || activeFolder === "__none__") return;
+    const next = prompt("Rename folder:", activeFolder);
+    if (next && next.trim() && next.trim() !== activeFolder) {
+      send({ type: "rename_bookmark_folder", old_name: activeFolder, new_name: next.trim() });
+      activeFolder = next.trim();
+    }
+  };
+  document.getElementById("deleteFolderBtn").onclick = () => {
+    if (activeFolder === "__all__" || activeFolder === "__none__") return;
+    if (confirm("Delete folder \"" + activeFolder + "\"? Bookmarks inside will move to Unfiled.")) {
+      send({ type: "delete_bookmark_folder", name: activeFolder });
+      activeFolder = "__all__";
+    }
+  };
+
   document.getElementById("addForm").addEventListener("submit", (e) => {
     e.preventDefault();
     const url = document.getElementById("urlInput").value.trim();
     const title = document.getElementById("titleInput").value.trim();
+    const folder = document.getElementById("folderSelect").value || null;
     if (!url) return;
-    send({ type: "add_bookmark", url, title });
+    send({ type: "add_bookmark", url, title, folder });
     document.getElementById("urlInput").value = "";
     document.getElementById("titleInput").value = "";
   });
+
+  function draw() {
+    const items = lastData.bookmarks || [];
+    const folders = lastData.bookmarkFolders || [];
+    if (lastData.selectedBookmarkFolder) {
+      activeFolder = lastData.selectedBookmarkFolder;
+    }
+
+    const chips = document.getElementById("folderChips");
+    chips.innerHTML = "";
+    const mkChip = (key, label, count) => {
+      const c = document.createElement("button");
+      c.type = "button";
+      c.className = "chip" + (activeFolder === key ? " active" : "");
+      c.innerHTML = "";
+      const s1 = document.createElement("span");
+      s1.textContent = label;
+      const s2 = document.createElement("span");
+      s2.className = "cnt";
+      s2.textContent = "(" + count + ")";
+      c.appendChild(s1); c.appendChild(s2);
+      c.onclick = () => {
+        activeFolder = key;
+        lastData.selectedBookmarkFolder = null;
+        draw();
+      };
+      chips.appendChild(c);
+    };
+    mkChip("__all__", "All", items.length);
+    mkChip("__none__", "Unfiled", items.filter(b => !b.folder).length);
+    folders.forEach(f => mkChip(f, "📁 " + f, items.filter(b => b.folder === f).length));
+
+    const isCustom = activeFolder !== "__all__" && activeFolder !== "__none__" && folders.includes(activeFolder);
+    document.getElementById("renameFolderBtn").style.display = isCustom ? "inline-flex" : "none";
+    document.getElementById("deleteFolderBtn").style.display = isCustom ? "inline-flex" : "none";
+
+    const sel = document.getElementById("folderSelect");
+    const prevSel = sel.value;
+    sel.innerHTML = '<option value="">Unfiled</option>';
+    folders.forEach(f => {
+      const o = document.createElement("option");
+      o.value = f; o.textContent = f;
+      sel.appendChild(o);
+    });
+    sel.value = isCustom ? activeFolder : (folders.includes(prevSel) ? prevSel : "");
+
+    const list = document.getElementById("list");
+    list.innerHTML = "";
+    const visible = items.filter(b => {
+      if (activeFolder === "__all__") return true;
+      if (activeFolder === "__none__") return !b.folder;
+      return b.folder === activeFolder;
+    });
+    if (!visible.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No bookmarks in this folder yet.";
+      list.appendChild(empty);
+      return;
+    }
+    visible.forEach((b) => {
+      const row = document.createElement("div");
+      row.className = "row";
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.onclick = () => send({ type: "page_navigate", url: b.url });
+      const t = document.createElement("div");
+      t.className = "title";
+      t.textContent = b.title || b.url;
+      const u = document.createElement("div");
+      u.className = "url";
+      u.textContent = b.url;
+      meta.appendChild(t);
+      meta.appendChild(u);
+
+      const moveSel = document.createElement("select");
+      moveSel.title = "Move to folder";
+      moveSel.innerHTML = '<option value="">Unfiled</option>';
+      folders.forEach(f => {
+        const o = document.createElement("option");
+        o.value = f; o.textContent = f;
+        moveSel.appendChild(o);
+      });
+      moveSel.value = b.folder || "";
+      moveSel.onchange = () => send({ type: "move_bookmark_folder", id: b.id, folder: moveSel.value || null });
+
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "ghost";
+      del.textContent = "Delete";
+      del.onclick = () => send({ type: "remove_bookmark", id: b.id });
+
+      row.appendChild(meta);
+      row.appendChild(moveSel);
+      row.appendChild(del);
+      list.appendChild(row);
+    });
+  }
+
   window.fluxdlPage = {
     render(data) {
-      const list = document.getElementById("list");
-      list.innerHTML = "";
-      const items = data.bookmarks || [];
-      if (!items.length) {
-        const empty = document.createElement("div");
-        empty.className = "empty";
-        empty.textContent = "No bookmarks yet. Click the star in the address bar or add one above.";
-        list.appendChild(empty);
-        return;
+      lastData = data || lastData;
+      if (data && data.selectedBookmarkFolder) {
+        activeFolder = data.selectedBookmarkFolder;
       }
-      items.forEach((b) => {
-        const row = document.createElement("div");
-        row.className = "row";
-        const meta = document.createElement("div");
-        meta.className = "meta";
-        meta.onclick = () => send({ type: "page_navigate", url: b.url });
-        const t = document.createElement("div");
-        t.className = "title";
-        t.textContent = b.title || b.url;
-        const u = document.createElement("div");
-        u.className = "url";
-        u.textContent = b.url;
-        meta.appendChild(t);
-        meta.appendChild(u);
-        const del = document.createElement("button");
-        del.type = "button";
-        del.className = "ghost";
-        del.textContent = "Delete";
-        del.onclick = () => send({ type: "remove_bookmark", id: b.id });
-        row.appendChild(meta);
-        row.appendChild(del);
-        list.appendChild(row);
-      });
+      draw();
     }
   };
 </script>
@@ -595,10 +718,24 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         </div>
         <div class="row">
           <div>
+            <div class="lbl">Custom Search URL Template</div>
+            <div class="desc">Optional override with <code>{query}</code>. Also supports bangs: <code>!gh</code>, <code>!yt</code>, <code>!w</code>, <code>!rs</code>, <code>!docs</code>, <code>!ddg</code>, <code>!g</code>, <code>!b</code>, <code>!r</code>, <code>!so</code>.</div>
+          </div>
+          <input type="text" id="customSearchTemplate" placeholder="https://kagi.com/search?q={query}" />
+        </div>
+        <div class="row">
+          <div>
             <div class="lbl">Custom Home URL</div>
             <div class="desc">Optional URL for home/reference (leave blank for Kestrel New Tab).</div>
           </div>
           <input type="text" id="homeUrl" placeholder="fluxdl://newtab" />
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Default Browser (Windows)</div>
+            <div class="desc">Open Windows Settings to set your default HTTP/HTTPS handler.</div>
+          </div>
+          <button class="btn" id="defaultBrowserBtn">Open Windows Settings</button>
         </div>
       </div>
     </section>
@@ -725,6 +862,13 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         </div>
         <div class="row">
           <div>
+            <div class="lbl">Proxy Bypass List</div>
+            <div class="desc">Comma-separated hosts that bypass the proxy (e.g. localhost, 127.0.0.1, *.local).</div>
+          </div>
+          <input type="text" id="proxyBypassHosts" placeholder="localhost,127.0.0.1,*.local" />
+        </div>
+        <div class="row">
+          <div>
             <div class="lbl">Full Network &amp; WireGuard .conf Center</div>
             <div class="desc" id="proxyAddrText">Validate BYO WireGuard configs &amp; inspect live proxy stats.</div>
           </div>
@@ -752,6 +896,20 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
             <div class="desc">Automatically wipe saved browsing history every time you close Kestrel.</div>
           </div>
           <label class="switch"><input type="checkbox" id="clearHistoryOnExit" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Clear Cookies on Exit (Forgetful Browsing)</div>
+            <div class="desc">Delete WebView2 cookies whenever Kestrel closes cleanly.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="clearCookiesOnExit" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Privacy &amp; Leak Self-Test</div>
+            <div class="desc">Inspect Shields, DoH, routing mode, kill-switch, GPC, and WebRTC exposure.</div>
+          </div>
+          <button class="btn primary" id="openCheckBtn">Run Leak Check</button>
         </div>
       </div>
       <div class="card">
@@ -796,6 +954,33 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         </div>
         <div class="row">
           <div>
+            <div class="lbl">Default Video Quality (yt-dlp)</div>
+            <div class="desc">Applied when clicking the toolbar ⚡ button or queuing videos.</div>
+          </div>
+          <select id="videoQuality">
+            <option value="best">Best Available (MP4)</option>
+            <option value="1080p">1080p HD (MP4)</option>
+            <option value="720p">720p (MP4)</option>
+            <option value="480p">480p (Compact)</option>
+            <option value="audio_mp3">Audio Only (MP3)</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Clipboard Link Check</div>
+            <div class="desc">Remember preference for detecting copied magnet/video URLs on demand.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="watchClipboard" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Max Download Speed (MB/s)</div>
+            <div class="desc">Saved cap preference (0 = unlimited).</div>
+          </div>
+          <input type="text" id="maxDownloadMbps" placeholder="0" style="min-width:90px;max-width:110px" />
+        </div>
+        <div class="row">
+          <div>
             <div class="lbl">Video Acceleration Engine</div>
             <div class="desc">Uses yt-dlp (--concurrent-fragments 8, --http-chunk-size 10M) + aria2c + ffmpeg merge.</div>
           </div>
@@ -831,7 +1016,12 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
           <tr><td><kbd>Ctrl</kbd> + <kbd>T</kbd></td><td>New tab</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd></td><td>New private (incognito) tab</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd></td><td>Reopen last closed tab</td></tr>
-          <tr><td><kbd>Ctrl</kbd> + <kbd>W</kbd></td><td>Close active tab</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>W</kbd></td><td>Close active tab (skipped on pinned tabs)</td></tr>
+          <tr><td><kbd>Alt</kbd> + <kbd>P</kbd></td><td>Pin / unpin active tab</td></tr>
+          <tr><td><kbd>Alt</kbd> + <kbd>M</kbd></td><td>Mute / unmute active tab</td></tr>
+          <tr><td><kbd>Alt</kbd> + <kbd>S</kbd></td><td>Toggle Split View (2 tabs side-by-side)</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>A</kbd></td><td>Quick Switcher (tabs, bookmarks &amp; history)</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></td><td>Per-site Zoom in / out / reset</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>Tab</kbd></td><td>Switch to next tab</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>L</kbd></td><td>Focus address bar (with autocomplete)</td></tr>
           <tr><td><kbd>Ctrl</kbd> + <kbd>F</kbd></td><td>Find in page</td></tr>
@@ -845,10 +1035,23 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
       <div class="card">
         <div class="row">
           <div>
-            <div class="lbl">Kestrel &times; Aegis v0.2.0</div>
-            <div class="desc">Rust + WebView2 + adblock-rust (EasyList/EasyPrivacy/Peter Lowe) + Tokio HTTP/CONNECT/SOCKS5 proxy + FluxDL (HTTP/FTP/yt-dlp/aria2c/BitTorrent).</div>
+            <div class="lbl">GitHub Update Repository</div>
+            <div class="desc">Optional <code>owner/repo</code> to check GitHub Releases for newer versions.</div>
           </div>
-          <button class="btn danger" id="resetSettingsBtn">Reset All Settings</button>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input type="text" id="updateRepo" placeholder="username/kestrel-browser" />
+            <button class="btn" id="checkUpdateBtn">Check Updates</button>
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <div class="lbl">Kestrel &times; Aegis v0.4.0</div>
+            <div class="desc">Rust + WebView2 + adblock-rust + Tokio HTTP/CONNECT/SOCKS5 proxy + FluxDL (HTTP/FTP/yt-dlp/aria2c/BitTorrent).</div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button class="btn" id="openAboutBtn">About &amp; Licenses</button>
+            <button class="btn danger" id="resetSettingsBtn">Reset All Settings</button>
+          </div>
         </div>
       </div>
     </section>
@@ -919,10 +1122,16 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         restore_session: document.getElementById("restoreSession").checked,
         show_bookmarks_bar: document.getElementById("showBookmarksBar").checked,
         clear_history_on_exit: document.getElementById("clearHistoryOnExit").checked,
+        clear_cookies_on_exit: document.getElementById("clearCookiesOnExit").checked,
         intercept_downloads: document.getElementById("interceptDownloads").checked,
         download_connections: Number(document.getElementById("downloadConnections").value) || 16,
+        video_quality: document.getElementById("videoQuality").value,
+        max_download_mbps: Number(document.getElementById("maxDownloadMbps").value) || 0,
+        watch_clipboard: document.getElementById("watchClipboard").checked,
+        custom_search_template: document.getElementById("customSearchTemplate").value.trim(),
         home_url: document.getElementById("homeUrl").value.trim(),
-        google_client_id: document.getElementById("googleClientId").value.trim()
+        google_client_id: document.getElementById("googleClientId").value.trim(),
+        update_repo: document.getElementById("updateRepo").value.trim()
       });
       document.getElementById("savedStatus").textContent = "Saved.";
       setTimeout(() => { document.getElementById("savedStatus").textContent = ""; }, 2000);
@@ -938,23 +1147,27 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
       dns_provider: document.getElementById("dnsProvider").value,
       custom_doh_url: document.getElementById("customDohUrl").value.trim(),
       tor_socks_addr: document.getElementById("torSocks").value.trim() || "127.0.0.1:9050",
-      wg_socks_addr: document.getElementById("wgSocks").value.trim()
+      wg_socks_addr: document.getElementById("wgSocks").value.trim(),
+      proxy_bypass_hosts: document.getElementById("proxyBypassHosts").value.trim()
     });
     document.getElementById("savedStatus").textContent = "Network policy updated.";
   }
 
   [
     "searchEngine","themeSelect","emberMinutes","autoSleepTabs",
-    "showBookmarksBar","restoreSession","homeUrl",
+    "showBookmarksBar","restoreSession","customSearchTemplate","homeUrl",
     "blockAdsGlobally","httpsUpgrade","stripTrackers","fingerprintFarbling",
-    "sendPrivacyHeaders","clearHistoryOnExit",
-    "interceptDownloads","downloadConnections","googleClientId"
+    "sendPrivacyHeaders","clearHistoryOnExit","clearCookiesOnExit",
+    "interceptDownloads","downloadConnections","videoQuality","maxDownloadMbps",
+    "watchClipboard","googleClientId","updateRepo"
   ].forEach((id) => {
-    document.getElementById(id).addEventListener("change", saveSettings);
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", saveSettings);
   });
 
-  ["routingMode","killSwitch","torLevel","dnsProvider","customDohUrl","torSocks","wgSocks"].forEach((id) => {
-    document.getElementById(id).addEventListener("change", saveNetwork);
+  ["routingMode","killSwitch","torLevel","dnsProvider","customDohUrl","torSocks","wgSocks","proxyBypassHosts"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", saveNetwork);
   });
 
   document.getElementById("updateFiltersBtn").onclick = () => {
@@ -967,6 +1180,10 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
   document.getElementById("resetSettingsBtn").onclick = () => send({ type: "reset_settings" });
   document.getElementById("probeNetBtn").onclick = () => send({ type: "probe_network" });
   document.getElementById("openNetworkBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://network" });
+  document.getElementById("openCheckBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://check" });
+  document.getElementById("openAboutBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://about" });
+  document.getElementById("defaultBrowserBtn").onclick = () => send({ type: "open_default_browser_settings" });
+  document.getElementById("checkUpdateBtn").onclick = () => send({ type: "check_updates" });
   document.getElementById("openDownloadsBtn").onclick = () => send({ type: "page_open_downloads" });
   document.getElementById("openLoginBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://login" });
 
@@ -989,10 +1206,22 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         document.getElementById("fingerprintFarbling").checked = s.fingerprint_farbling !== false;
         document.getElementById("sendPrivacyHeaders").checked = s.send_privacy_headers !== false;
         document.getElementById("clearHistoryOnExit").checked = !!s.clear_history_on_exit;
+        document.getElementById("clearCookiesOnExit").checked = !!s.clear_cookies_on_exit;
         document.getElementById("interceptDownloads").checked = s.intercept_downloads !== false;
         document.getElementById("downloadConnections").value = String(s.download_connections || 16);
+        document.getElementById("videoQuality").value = s.video_quality || "best";
+        document.getElementById("watchClipboard").checked = !!s.watch_clipboard;
+        if (document.activeElement !== document.getElementById("maxDownloadMbps")) {
+          document.getElementById("maxDownloadMbps").value = String(s.max_download_mbps || 0);
+        }
+        if (document.activeElement !== document.getElementById("customSearchTemplate")) {
+          document.getElementById("customSearchTemplate").value = s.custom_search_template || "";
+        }
         if (document.activeElement !== document.getElementById("googleClientId")) {
           document.getElementById("googleClientId").value = s.google_client_id || "";
+        }
+        if (document.activeElement !== document.getElementById("updateRepo")) {
+          document.getElementById("updateRepo").value = s.update_repo || "";
         }
       }
       if (data.network) {
@@ -1008,6 +1237,9 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         }
         if (document.activeElement !== document.getElementById("wgSocks")) {
           document.getElementById("wgSocks").value = data.network.wg_socks_addr || "";
+        }
+        if (document.activeElement !== document.getElementById("proxyBypassHosts")) {
+          document.getElementById("proxyBypassHosts").value = data.network.proxy_bypass_hosts || "localhost,127.0.0.1,*.local";
         }
       }
       if (data.netHealth) {
@@ -1375,6 +1607,21 @@ pub const NETWORK_HTML: &str = r##"<!doctype html>
       </div>
       <div class="row">
         <div>
+          <div class="lbl">Encrypted DNS (DoH)</div>
+          <div class="desc">Mirrored with Settings. Takes full effect after restart.</div>
+        </div>
+        <select id="netDnsProvider">
+          <option value="cloudflare">Cloudflare (1.1.1.1)</option>
+          <option value="quad9">Quad9 (Security)</option>
+          <option value="ad_guard">AdGuard (Ad-blocking)</option>
+          <option value="google">Google DNS</option>
+          <option value="open_dns">OpenDNS</option>
+          <option value="clean_browsing">CleanBrowsing</option>
+          <option value="system">System Default</option>
+        </select>
+      </div>
+      <div class="row">
+        <div>
           <div class="lbl">Tor Security Level</div>
           <div class="desc">Safest enforces strict anti-fingerprinting and blocks scripts.</div>
         </div>
@@ -1458,6 +1705,7 @@ pub const NETWORK_HTML: &str = r##"<!doctype html>
       mode: selectedMode,
       kill_switch: document.getElementById("killSwitch").checked,
       tor_level: document.getElementById("torLevel").value,
+      dns_provider: document.getElementById("netDnsProvider").value,
       tor_socks_addr: document.getElementById("torSocks").value.trim() || "127.0.0.1:9050",
       wg_socks_addr: document.getElementById("wgSocks").value.trim()
     });
@@ -1472,6 +1720,7 @@ pub const NETWORK_HTML: &str = r##"<!doctype html>
   });
   document.getElementById("killSwitch").addEventListener("change", pushPolicy);
   document.getElementById("torLevel").addEventListener("change", pushPolicy);
+  document.getElementById("netDnsProvider").addEventListener("change", pushPolicy);
   document.getElementById("saveNetBtn").addEventListener("click", pushPolicy);
   document.getElementById("probeBtn").addEventListener("click", () => send({ type: "probe_network" }));
   document.getElementById("refreshStatsBtn").addEventListener("click", () => send({ type: "probe_network" }));
@@ -1486,6 +1735,7 @@ pub const NETWORK_HTML: &str = r##"<!doctype html>
         highlightMode();
         document.getElementById("killSwitch").checked = data.network.kill_switch !== false;
         document.getElementById("torLevel").value = data.network.tor_level || "standard";
+        document.getElementById("netDnsProvider").value = data.network.dns_provider || "cloudflare";
         if (document.activeElement !== document.getElementById("torSocks")) {
           document.getElementById("torSocks").value = data.network.tor_socks_addr || "127.0.0.1:9050";
         }
@@ -1659,6 +1909,13 @@ pub const DOWNLOADS_HTML: &str = r##"<!doctype html>
         <option value="http">HTTP (Segmented)</option>
         <option value="torrent">Torrent / Magnet</option>
       </select>
+      <select id="qualitySelect" title="Video quality">
+        <option value="best">Best MP4</option>
+        <option value="1080p">1080p</option>
+        <option value="720p">720p</option>
+        <option value="480p">480p</option>
+        <option value="audio_mp3">MP3 Audio</option>
+      </select>
       <button type="submit" class="btn primary">Download</button>
     </form>
 
@@ -1695,7 +1952,8 @@ pub const DOWNLOADS_HTML: &str = r##"<!doctype html>
     const url = document.getElementById("urlInput").value.trim();
     if (!url) return;
     const mode = document.getElementById("modeSelect").value;
-    send({ type: "dl_add", url, mode });
+    const video_quality = document.getElementById("qualitySelect").value;
+    send({ type: "dl_add", url, mode, video_quality });
     document.getElementById("urlInput").value = "";
   });
   document.getElementById("openFolderBtn").onclick = () => send({ type: "dl_open_folder", path: "" });
@@ -1835,6 +2093,158 @@ pub const DOWNLOADS_HTML: &str = r##"<!doctype html>
       }
     }
   };
+</script>
+</body>
+</html>"##;
+
+pub const CHECK_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Privacy &amp; Leak Check</title>
+<style>
+  :root { --bg:#08090e; --card:#141720; --border:rgba(255,255,255,0.10); --text:#f3f4f6; --muted:#9ca3af; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --accent:#fb542b; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif; background:var(--bg); color:var(--text); padding:28px 20px; }
+  .wrap { max-width:820px; margin:0 auto; display:flex; flex-direction:column; gap:14px; }
+  h1 { font-size:26px; letter-spacing:-0.02em; }
+  .sub { color:var(--muted); font-size:13px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; overflow:hidden; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:13px 16px; border-bottom:1px solid var(--border); flex-wrap:wrap; }
+  .row:last-child { border-bottom:none; }
+  .lbl { font-size:13.5px; font-weight:600; }
+  .val { font-size:12.5px; color:var(--muted); text-align:right; max-width:460px; word-break:break-word; }
+  .pill { padding:3px 10px; border-radius:999px; font-size:11px; font-weight:700; }
+  .pill.ok { background:rgba(34,197,94,0.16); color:#86efac; }
+  .pill.warn { background:rgba(245,158,11,0.18); color:#fde68a; }
+  .pill.err { background:rgba(239,68,68,0.18); color:#fca5a5; }
+  button { padding:8px 14px; border-radius:9px; border:1px solid var(--border); background:rgba(255,255,255,0.05); color:var(--text); cursor:pointer; font-size:12.5px; }
+  button:hover { border-color:var(--accent); color:#fdba74; }
+  .btns { display:flex; gap:8px; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div>
+      <h1>Privacy &amp; Leak Self-Test</h1>
+      <p class="sub">Local audit of Kestrel Shields, Aegis routing, DoH, privacy headers, and browser WebRTC surface.</p>
+    </div>
+    <div class="card">
+      <div class="row"><div class="lbl">Shields Adblock Engine</div><span class="pill ok" id="ckRules">—</span></div>
+      <div class="row"><div class="lbl">Routing Mode &amp; Kill-Switch</div><span class="pill ok" id="ckRoute">—</span></div>
+      <div class="row"><div class="lbl">Encrypted DNS (DoH)</div><div class="val" id="ckDoh">—</div></div>
+      <div class="row"><div class="lbl">HTTPS-First &amp; Tracker Stripping</div><span class="pill ok" id="ckHttps">—</span></div>
+      <div class="row"><div class="lbl">Anti-Fingerprinting Farbling</div><span class="pill ok" id="ckFp">—</span></div>
+      <div class="row"><div class="lbl">Global Privacy Control (Sec-GPC: 1)</div><div class="val" id="ckGpc">—</div></div>
+      <div class="row"><div class="lbl">Live Loopback Proxy</div><div class="val" id="ckProxy">—</div></div>
+      <div class="row"><div class="lbl">WebRTC Local Candidate Check</div><span class="pill warn" id="ckWebrtc">Click Run WebRTC Probe</span></div>
+    </div>
+    <div class="btns">
+      <button id="webrtcBtn">Run WebRTC Probe</button>
+      <button id="extDns">dnsleaktest.com</button>
+      <button id="extBl">browserleaks.com/webrtc</button>
+      <button id="extTor">check.torproject.org</button>
+      <button id="openNet">Open Tor / VPN Hub</button>
+    </div>
+  </div>
+<script>
+  const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
+  document.getElementById("extDns").onclick = () => send({ type: "page_navigate", url: "https://dnsleaktest.com" });
+  document.getElementById("extBl").onclick = () => send({ type: "page_navigate", url: "https://browserleaks.com/webrtc" });
+  document.getElementById("extTor").onclick = () => send({ type: "page_navigate", url: "https://check.torproject.org" });
+  document.getElementById("openNet").onclick = () => send({ type: "page_navigate", url: "fluxdl://network" });
+  document.getElementById("webrtcBtn").onclick = async () => {
+    const el = document.getElementById("ckWebrtc");
+    el.textContent = "Probing...";
+    try {
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      pc.createDataChannel("kestrel");
+      const found = new Set();
+      pc.onicecandidate = (e) => {
+        if (!e || !e.candidate) {
+          pc.close();
+          if (found.size === 0) { el.className = "pill ok"; el.textContent = "No local IPs exposed"; }
+          else { el.className = "pill warn"; el.textContent = "Candidates: " + Array.from(found).join(", "); }
+          return;
+        }
+        const m = e.candidate.candidate.match(/(\d+\.\d+\.\d+\.\d+)/);
+        if (m) found.add(m[1]);
+      };
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      setTimeout(() => {
+        pc.close();
+        if (found.size === 0) { el.className = "pill ok"; el.textContent = "No local IPs exposed"; }
+        else { el.className = "pill warn"; el.textContent = "Candidates: " + Array.from(found).join(", "); }
+      }, 1500);
+    } catch (err) {
+      el.className = "pill ok";
+      el.textContent = "WebRTC blocked / unavailable";
+    }
+  };
+  window.fluxdlPage = {
+    render(data) {
+      const s = data.settings || {};
+      const n = data.network || {};
+      const rEl = document.getElementById("ckRules");
+      rEl.className = "pill " + (data.globalEnabled ? "ok" : "err");
+      rEl.textContent = (data.globalEnabled ? "ON · " : "OFF · ") + (data.ruleCount || 0).toLocaleString() + " rules";
+      const rt = document.getElementById("ckRoute");
+      const mode = (n.mode || "direct").toUpperCase();
+      rt.className = "pill " + (data.killSwitchTripped ? "err" : "ok");
+      rt.textContent = mode + " · Kill-Switch " + (n.kill_switch !== false ? "ON" : "OFF") + (data.killSwitchTripped ? " (BLOCKING)" : "");
+      document.getElementById("ckDoh").textContent = (n.dns_provider || "cloudflare") + (n.custom_doh_url ? " · " + n.custom_doh_url : "");
+      document.getElementById("ckHttps").textContent = (s.https_upgrade !== false ? "HTTPS ON" : "HTTPS OFF") + " · " + (s.strip_trackers !== false ? "Strip ON" : "Strip OFF");
+      document.getElementById("ckHttps").className = "pill " + (s.https_upgrade !== false ? "ok" : "warn");
+      document.getElementById("ckFp").textContent = s.fingerprint_farbling !== false ? "Active (Canvas/Audio/WebGL)" : "Disabled";
+      document.getElementById("ckFp").className = "pill " + (s.fingerprint_farbling !== false ? "ok" : "warn");
+      document.getElementById("ckGpc").textContent = (s.send_privacy_headers !== false ? "Proxy header ON" : "OFF") + " · navigator.globalPrivacyControl=" + String(!!navigator.globalPrivacyControl);
+      document.getElementById("ckProxy").textContent = data.proxyAddr ? "http://" + data.proxyAddr : "Not running";
+    }
+  };
+</script>
+</body>
+</html>"##;
+
+pub const ABOUT_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>About Kestrel</title>
+<style>
+  :root { --bg:#08090e; --card:#141720; --border:rgba(255,255,255,0.10); --text:#f3f4f6; --muted:#9ca3af; --accent:#fb542b; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif; background:var(--bg); color:var(--text); padding:32px 20px; }
+  .wrap { max-width:760px; margin:0 auto; display:flex; flex-direction:column; gap:14px; }
+  h1 { font-size:28px; }
+  .sub { color:var(--muted); font-size:13.5px; line-height:1.5; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; display:flex; flex-direction:column; gap:10px; }
+  .item { font-size:13px; color:#d1d5db; line-height:1.55; }
+  .item strong { color:#fff; }
+  button { padding:8px 14px; border-radius:9px; border:1px solid var(--border); background:var(--accent); color:#fff; font-weight:600; cursor:pointer; align-self:flex-start; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div>
+      <h1>Kestrel &times; Aegis v0.4.0</h1>
+      <p class="sub">Lightweight Rust privacy browser with Brave-grade adblock, fail-closed Tor/WireGuard routing, tab groups, bookmark folders, and FluxDL turbo downloads.</p>
+    </div>
+    <div class="card">
+      <div class="item"><strong>Core Stack:</strong> Rust (Edition 2024), <code>tao</code>, <code>wry</code> (WebView2), <code>tokio</code>, <code>reqwest</code>, <code>axum</code></div>
+      <div class="item"><strong>Ad &amp; Tracker Blocking:</strong> Brave <code>adblock-rust</code> with EasyList, EasyPrivacy, and Peter Lowe's Ad/Tracker List</div>
+      <div class="item"><strong>Download Engine:</strong> FluxDL (up to 32x segmented HTTP, FTP, <code>yt-dlp</code> + <code>aria2c</code> + <code>ffmpeg</code>, optional <code>librqbit</code> BitTorrent)</div>
+      <div class="item"><strong>Portable Mode:</strong> Place an empty <code>portable.flag</code> file beside <code>fluxdl-browser.exe</code> to store profile/data in <code>./data/</code> next to the executable.</div>
+      <div class="item"><strong>License:</strong> Dual-licensed under MIT OR Apache-2.0.</div>
+      <button id="updBtn">Check GitHub Releases</button>
+    </div>
+  </div>
+<script>
+  const send = (msg) => window.ipc && window.ipc.postMessage && window.ipc.postMessage(JSON.stringify(msg));
+  document.getElementById("updBtn").onclick = () => send({ type: "check_updates" });
+  window.fluxdlPage = { render() {} };
 </script>
 </body>
 </html>"##;

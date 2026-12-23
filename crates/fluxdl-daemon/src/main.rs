@@ -111,6 +111,7 @@ async fn main() -> Result<()> {
                     mode: parsed_mode,
                     dest_dir: None,
                     connections: None,
+                    video_quality: None,
                 })
                 .send()
                 .await?;

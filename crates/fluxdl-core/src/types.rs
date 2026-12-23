@@ -76,6 +76,8 @@ pub struct DownloadTask {
     pub supports_range: bool,
     pub files: Vec<FileEntry>,
     pub segments: Vec<SegmentProgress>,
+    #[serde(default)]
+    pub video_quality: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -101,6 +103,7 @@ impl DownloadTask {
             supports_range: false,
             files: Vec::new(),
             segments: Vec::new(),
+            video_quality: None,
             created_at: now,
             updated_at: now,
         }
@@ -127,6 +130,8 @@ pub struct AddLinkRequest {
     pub mode: AddMode,
     pub dest_dir: Option<PathBuf>,
     pub connections: Option<usize>,
+    #[serde(default)]
+    pub video_quality: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
