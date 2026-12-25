@@ -95,6 +95,7 @@ impl DownloadManager {
 
         let mut task = DownloadTask::new(req.url.trim().to_string(), protocol, dest_dir);
         task.video_quality = req.video_quality;
+        task.max_speed_mbps = req.max_speed_mbps.filter(|&m| m > 0);
         let id = task.id;
         {
             self.inner.tasks.write().await.insert(id, task.clone());
@@ -178,11 +179,12 @@ impl DownloadManager {
                 Protocol::Http => {
                     let m = mgr.clone();
                     let last = Arc::new(RwLock::new((0u64, std::time::Instant::now())));
-                    let res = http::download_http(
+                    let res = http::download_http_with_limit(
                         mgr.inner.client.clone(),
                         task.url.clone(),
                         task.dest_dir.clone(),
                         connections,
+                        task.max_speed_mbps,
                         task.segments.clone(),
                         cancel.clone(),
                         move |p| {
@@ -245,10 +247,11 @@ impl DownloadManager {
                 }
                 Protocol::Video => {
                     let m = mgr.clone();
-                    let res = ytdlp::download_video_with_quality(
+                    let res = ytdlp::download_video_with_options(
                         task.url.clone(),
                         task.dest_dir.clone(),
                         task.video_quality.clone(),
+                        task.max_speed_mbps,
                         cancel.clone(),
                         move |p| {
                             let m = m.clone();

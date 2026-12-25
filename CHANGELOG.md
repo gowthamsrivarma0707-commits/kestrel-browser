@@ -2,6 +2,10 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.8.2] - 2026-12-25
+### Fixed
+- **Wired `max_download_mbps` Speed Limiter:** The Max Download Speed setting in Kestrel now flows end-to-end into `fluxdl-core` — pacing segmented/single HTTP downloads via chunk throttling and passing `--limit-rate` (and `aria2c --max-download-limit`) to `yt-dlp`.
+
 ## [0.8.1] - 2026-12-25
 ### Changed
 - **Simplified to Normal (Direct) Mode:** Removed the `DIRECT` / `TOR` / `VPN` / `TOR + VPN` routing pill from the toolbar and simplified the Settings Network tab to **Normal (Direct)** + **Encrypted DNS (DoH)** + **Proxy Bypass List** so everyday browsing stays clean and uncluttered.

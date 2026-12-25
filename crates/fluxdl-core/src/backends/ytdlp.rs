@@ -34,6 +34,16 @@ pub fn build_fast_ytdlp_args_with_quality(
     use_aria2c: bool,
     quality: Option<&str>,
 ) -> Vec<String> {
+    build_fast_ytdlp_args_with_options(url, dest_dir, use_aria2c, quality, None)
+}
+
+pub fn build_fast_ytdlp_args_with_options(
+    url: &str,
+    dest_dir: &std::path::Path,
+    use_aria2c: bool,
+    quality: Option<&str>,
+    max_speed_mbps: Option<u32>,
+) -> Vec<String> {
     let mut args = vec![
         "--newline".to_string(),
         "--progress".to_string(),
@@ -68,11 +78,20 @@ pub fn build_fast_ytdlp_args_with_quality(
         }
     }
 
+    if let Some(mbps) = max_speed_mbps.filter(|&m| m > 0) {
+        args.push("--limit-rate".to_string());
+        args.push(format!("{mbps}M"));
+    }
+
     if use_aria2c {
         args.push("--downloader".to_string());
         args.push("aria2c".to_string());
         args.push("--downloader-args".to_string());
-        args.push("aria2c:-x16 -s16 -k1M --file-allocation=none --max-connection-per-server=16".to_string());
+        let mut aria = "aria2c:-x16 -s16 -k1M --file-allocation=none --max-connection-per-server=16".to_string();
+        if let Some(mbps) = max_speed_mbps.filter(|&m| m > 0) {
+            aria.push_str(&format!(" --max-download-limit={mbps}M"));
+        }
+        args.push(aria);
     }
 
     args.push("-P".to_string());
@@ -103,10 +122,30 @@ pub async fn download_video_with_quality<F>(
 where
     F: Fn(YtDlpProgress) + Send + Sync + 'static,
 {
+    download_video_with_options(url, dest_dir, quality, None, cancel, on_progress).await
+}
+
+pub async fn download_video_with_options<F>(
+    url: String,
+    dest_dir: PathBuf,
+    quality: Option<String>,
+    max_speed_mbps: Option<u32>,
+    cancel: CancellationToken,
+    on_progress: F,
+) -> Result<Option<PathBuf>>
+where
+    F: Fn(YtDlpProgress) + Send + Sync + 'static,
+{
     tokio::fs::create_dir_all(&dest_dir).await?;
 
     let use_aria2c = has_tool_on_path("aria2c");
-    let args = build_fast_ytdlp_args_with_quality(&url, &dest_dir, use_aria2c, quality.as_deref());
+    let args = build_fast_ytdlp_args_with_options(
+        &url,
+        &dest_dir,
+        use_aria2c,
+        quality.as_deref(),
+        max_speed_mbps,
+    );
 
     let mut child = Command::new("yt-dlp")
         .args(&args)
@@ -253,5 +292,8 @@ mod tests {
         assert!(audio.contains(&"mp3".to_string()));
         let hd = build_fast_ytdlp_args_with_quality("https://youtu.be/abc", std::path::Path::new("./dl"), false, Some("720p"));
         assert!(hd.iter().any(|a| a.contains("height<=720")));
+        let limited = build_fast_ytdlp_args_with_options("https://youtu.be/abc", std::path::Path::new("./dl"), true, Some("1080p"), Some(5));
+        assert!(limited.windows(2).any(|w| w[0] == "--limit-rate" && w[1] == "5M"));
+        assert!(limited.iter().any(|a| a.contains("--max-download-limit=5M")));
     }
 }

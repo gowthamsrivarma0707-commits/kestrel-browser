@@ -78,6 +78,8 @@ pub struct DownloadTask {
     pub segments: Vec<SegmentProgress>,
     #[serde(default)]
     pub video_quality: Option<String>,
+    #[serde(default)]
+    pub max_speed_mbps: Option<u32>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -104,6 +106,7 @@ impl DownloadTask {
             files: Vec::new(),
             segments: Vec::new(),
             video_quality: None,
+            max_speed_mbps: None,
             created_at: now,
             updated_at: now,
         }
@@ -132,6 +135,8 @@ pub struct AddLinkRequest {
     pub connections: Option<usize>,
     #[serde(default)]
     pub video_quality: Option<String>,
+    #[serde(default)]
+    pub max_speed_mbps: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

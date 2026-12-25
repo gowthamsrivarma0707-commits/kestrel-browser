@@ -112,6 +112,7 @@ async fn main() -> Result<()> {
                     dest_dir: None,
                     connections: None,
                     video_quality: None,
+                    max_speed_mbps: None,
                 })
                 .send()
                 .await?;

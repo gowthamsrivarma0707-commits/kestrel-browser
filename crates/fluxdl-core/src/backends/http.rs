@@ -115,10 +115,52 @@ pub async fn download_http<F>(
 where
     F: Fn(HttpProgress) + Send + Sync + 'static,
 {
+    download_http_with_limit(
+        client,
+        url,
+        dest_dir,
+        connections,
+        None,
+        existing_segments,
+        cancel,
+        on_progress,
+    )
+    .await
+}
+
+async fn throttle_bytes(bytes_len: u64, limit_bps: u64, started: std::time::Instant, sent: u64) {
+    if limit_bps == 0 || bytes_len == 0 {
+        return;
+    }
+    let expected = std::time::Duration::from_secs_f64(sent as f64 / limit_bps as f64);
+    let elapsed = started.elapsed();
+    if expected > elapsed {
+        tokio::time::sleep(expected - elapsed).await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_http_with_limit<F>(
+    client: Client,
+    url: String,
+    dest_dir: PathBuf,
+    connections: usize,
+    max_speed_mbps: Option<u32>,
+    existing_segments: Vec<SegmentProgress>,
+    cancel: CancellationToken,
+    on_progress: F,
+) -> Result<HttpProgress>
+where
+    F: Fn(HttpProgress) + Send + Sync + 'static,
+{
     tokio::fs::create_dir_all(&dest_dir).await?;
     let probe = probe_url(&client, &url).await?;
     let output_path = dest_dir.join(&probe.filename);
     let max_conns = connections.clamp(1, 32);
+    let total_limit_bps = max_speed_mbps
+        .filter(|&m| m > 0)
+        .map(|m| (m as u64) * 1024 * 1024)
+        .unwrap_or(0);
 
     if probe.supports_range && probe.total_bytes.unwrap_or(0) >= MIN_SEGMENTED_SIZE && max_conns > 1 {
         let total = probe.total_bytes.unwrap();
@@ -130,6 +172,11 @@ where
         } else {
             plan_segments(total, max_conns)
         };
+        let per_conn_bps = if total_limit_bps > 0 {
+            (total_limit_bps / (segments.len().max(1) as u64)).max(1)
+        } else {
+            0
+        };
 
         download_segmented(
             client,
@@ -138,6 +185,7 @@ where
             probe.filename,
             total,
             segments,
+            per_conn_bps,
             cancel,
             on_progress,
         )
@@ -149,6 +197,7 @@ where
             output_path,
             probe.filename,
             probe.total_bytes,
+            total_limit_bps,
             cancel,
             on_progress,
         )
@@ -185,6 +234,7 @@ async fn download_segmented<F>(
     name: String,
     total_bytes: u64,
     segments: Vec<SegmentProgress>,
+    limit_bps: u64,
     cancel: CancellationToken,
     on_progress: F,
 ) -> Result<HttpProgress>
@@ -242,6 +292,8 @@ where
             let mut seg_done = seg.downloaded;
             let mut pending: Vec<u8> = Vec::with_capacity(SEGMENT_WRITE_BUFFER);
             let mut last_emit = std::time::Instant::now();
+            let started = std::time::Instant::now();
+            let mut paced_bytes = 0u64;
 
             async fn flush_pending(
                 file: &Arc<File>,
@@ -279,6 +331,8 @@ where
                     chunk = stream.next() => {
                         match chunk {
                             Some(Ok(bytes)) => {
+                                paced_bytes += bytes.len() as u64;
+                                throttle_bytes(bytes.len() as u64, limit_bps, started, paced_bytes).await;
                                 pending.extend_from_slice(&bytes);
                                 let should_flush = pending.len() >= SEGMENT_WRITE_BUFFER
                                     || last_emit.elapsed() >= std::time::Duration::from_millis(250);
@@ -348,6 +402,7 @@ async fn download_single<F>(
     output_path: PathBuf,
     name: String,
     total_bytes: Option<u64>,
+    limit_bps: u64,
     cancel: CancellationToken,
     on_progress: F,
 ) -> Result<HttpProgress>
@@ -369,6 +424,7 @@ where
     let mut stream = resp.bytes_stream();
     let mut downloaded = 0u64;
     let mut last_emit = std::time::Instant::now();
+    let started = std::time::Instant::now();
 
     loop {
         tokio::select! {
@@ -381,6 +437,7 @@ where
                     Some(Ok(bytes)) => {
                         file.write_all(&bytes).await?;
                         downloaded += bytes.len() as u64;
+                        throttle_bytes(bytes.len() as u64, limit_bps, started, downloaded).await;
                         if last_emit.elapsed() >= std::time::Duration::from_millis(250) {
                             on_progress(HttpProgress {
                                 downloaded_bytes: downloaded,

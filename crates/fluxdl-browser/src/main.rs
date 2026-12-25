@@ -1646,6 +1646,7 @@ mod gui {
         url: String,
         mode: AddMode,
         video_quality: Option<String>,
+        max_speed_mbps: Option<u32>,
         label: String,
         proxy: EventLoopProxy<BrowserEvent>,
     ) {
@@ -1680,6 +1681,7 @@ mod gui {
                 dest_dir: None,
                 connections: Some(cfg.max_http_connections.max(16)),
                 video_quality,
+                max_speed_mbps,
             };
             let res = rt.block_on(async {
                 let client = reqwest::Client::builder()
@@ -1828,7 +1830,7 @@ mod gui {
     }
 
     fn forward_to_daemon(url: String, label: String, proxy: EventLoopProxy<BrowserEvent>) {
-        forward_to_daemon_with_mode(url, AddMode::Auto, None, label, proxy);
+        forward_to_daemon_with_mode(url, AddMode::Auto, None, None, label, proxy);
     }
 
     #[cfg(target_os = "windows")]
@@ -3703,13 +3705,19 @@ mod gui {
                                 "torrent" => AddMode::Torrent,
                                 _ => AddMode::Auto,
                             };
-                            let q = video_quality
-                                .or_else(|| Some(store.borrow().data.settings.video_quality.clone()));
+                            let (q, max_mbps) = {
+                                let s = store.borrow();
+                                (
+                                    video_quality.or_else(|| Some(s.data.settings.video_quality.clone())),
+                                    Some(s.data.settings.max_download_mbps).filter(|&m| m > 0),
+                                )
+                            };
                             maybe_start_daemon(daemon_port);
                             forward_to_daemon_with_mode(
                                 url,
                                 parsed_mode,
                                 q,
+                                max_mbps,
                                 "download".to_string(),
                                 proxy.clone(),
                             );
@@ -3761,11 +3769,18 @@ mod gui {
                             if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
                                 let url = tab.url.borrow().clone();
                                 if url.starts_with("http://") || url.starts_with("https://") {
-                                    let q = store.borrow().data.settings.video_quality.clone();
+                                    let (q, max_mbps) = {
+                                        let s = store.borrow();
+                                        (
+                                            s.data.settings.video_quality.clone(),
+                                            Some(s.data.settings.max_download_mbps).filter(|&m| m > 0),
+                                        )
+                                    };
                                     forward_to_daemon_with_mode(
                                         url,
                                         AddMode::Video,
                                         Some(q.clone()),
+                                        max_mbps,
                                         format!("fast video ({q})"),
                                         proxy.clone(),
                                     );
