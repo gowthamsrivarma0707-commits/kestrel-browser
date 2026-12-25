@@ -326,9 +326,6 @@
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z"/></svg>
       <span id="blockedCount">0</span>
     </button>
-    <button class="net-btn" id="netBtn" title="Aegis Network & Anonymity (Direct / Tor / WireGuard / Kill-Switch)">
-      <span class="net-dot"></span><span id="netLabel">DIRECT</span>
-    </button>
     <button class="ram-btn" id="ramBtn" title="Live RAM usage — click to sleep background tabs">
       <span class="ram-dot"></span><span id="ramLabel">-- MB</span>
     </button>
@@ -375,7 +372,6 @@
   document.getElementById("starBtn").onclick = () => send({ type: "toggle_bookmark" });
   document.getElementById("shieldsBtn").onclick = () => send({ type: "toggle_shields" });
   const bindIf = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
-  bindIf("netBtn", () => send({ type: "open_page", page: "fluxdl://network" }));
   bindIf("ramBtn", () => send({ type: "sleep_tabs" }));
   bindIf("videoDlBtn", () => send({ type: "download_video" }));
   bindIf("zoomPill", () => send({ type: "zoom_reset" }));
@@ -666,17 +662,6 @@
           btn.innerHTML = USER_SVG;
           btn.title = "Sign in / Account";
         }
-      }
-      if (typeof state.netLabel === "string") {
-        const nb = document.getElementById("netBtn");
-        document.getElementById("netLabel").textContent = state.netLabel;
-        nb.className = "net-btn" + (state.killSwitchTripped
-          ? " tripped"
-          : state.netLabel.includes("TOR")
-            ? " tor"
-            : state.netLabel === "VPN"
-              ? " vpn"
-              : "");
       }
       if (typeof state.theme === "string" && state.theme) {
         document.body.setAttribute("data-theme", state.theme);

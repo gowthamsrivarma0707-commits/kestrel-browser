@@ -383,6 +383,9 @@ mod gui {
             .build()
             .ok()?;
 
+        let mut initial_policy = initial_policy;
+        initial_policy.mode = RoutingMode::Direct;
+        initial_policy.kill_switch = false;
         let mut nc = NetworkController::new(initial_policy);
         let initial_health = nc.refresh_health();
         let net_ctrl = Arc::new(tokio::sync::RwLock::new(nc));

@@ -2,6 +2,10 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.8.1] - 2026-12-25
+### Changed
+- **Simplified to Normal (Direct) Mode:** Removed the `DIRECT` / `TOR` / `VPN` / `TOR + VPN` routing pill from the toolbar and simplified the Settings Network tab to **Normal (Direct)** + **Encrypted DNS (DoH)** + **Proxy Bypass List** so everyday browsing stays clean and uncluttered.
+
 ## [0.8.0] - 2026-12-25
 ### Added
 - **RFC 1929 SOCKS5 Stream Isolation (`aegis-proxy`):** `Socks5Connector` now negotiates username/password auth (`0x02`) when a first-party `isolation_key` is set, giving real Tor daemons automatic per-site circuit isolation (`IsolateSOCKSAuth`) while staying backward-compatible with no-auth (`0x00`) proxies.

@@ -1097,33 +1097,10 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
       <div class="card">
         <div class="row">
           <div>
-            <div class="lbl">Active Routing Mode</div>
-            <div class="desc" id="netHealthText">Checking Tor / WireGuard SOCKS5 reachability...</div>
+            <div class="lbl">Connection Mode: Normal (Direct)</div>
+            <div class="desc" id="proxyAddrText">Fast standard browsing with Shields, HTTPS-First, Tracker Stripping, and Encrypted DNS enabled.</div>
           </div>
-          <select id="routingMode">
-            <option value="direct">Direct (.onion blocked)</option>
-            <option value="tor">Tor (SOCKS5 remote DNS)</option>
-            <option value="wire_guard">WireGuard VPN (BYO)</option>
-            <option value="tor_over_wire_guard">Tor + WireGuard (Double Hop)</option>
-          </select>
-        </div>
-        <div class="row">
-          <div>
-            <div class="lbl">Fail-Closed Kill-Switch</div>
-            <div class="desc">Block all non-local traffic (HTTP 403) if Tor or WireGuard drops — never falls back to Direct.</div>
-          </div>
-          <label class="switch"><input type="checkbox" id="killSwitch" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
-            <div class="lbl">Tor Security Level</div>
-            <div class="desc">Safest enforces strict fingerprinting protection &amp; script blocking preset.</div>
-          </div>
-          <select id="torLevel">
-            <option value="standard">Standard</option>
-            <option value="safer">Safer</option>
-            <option value="safest">Safest</option>
-          </select>
+          <span class="pill" style="padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;background:rgba(34,197,94,0.16);color:#86efac;border:1px solid rgba(34,197,94,0.4)">Normal</span>
         </div>
         <div class="row">
           <div>
@@ -1150,34 +1127,10 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         </div>
         <div class="row">
           <div>
-            <div class="lbl">Tor SOCKS5 Address</div>
-            <div class="desc">Default: 127.0.0.1:9050 (tor.exe) or 127.0.0.1:9150 (Tor Browser).</div>
-          </div>
-          <input type="text" id="torSocks" placeholder="127.0.0.1:9050" />
-        </div>
-        <div class="row">
-          <div>
-            <div class="lbl">WireGuard SOCKS5 Address</div>
-            <div class="desc">Optional local SOCKS5 bridge (Mullvad, gluetun, self-hosted).</div>
-          </div>
-          <input type="text" id="wgSocks" placeholder="127.0.0.1:1080" />
-        </div>
-        <div class="row">
-          <div>
             <div class="lbl">Proxy Bypass List</div>
-            <div class="desc">Comma-separated hosts that bypass the proxy (e.g. localhost, 127.0.0.1, *.local).</div>
+            <div class="desc">Comma-separated hosts that bypass the local proxy (e.g. localhost, 127.0.0.1, *.local).</div>
           </div>
           <input type="text" id="proxyBypassHosts" placeholder="localhost,127.0.0.1,*.local" />
-        </div>
-        <div class="row">
-          <div>
-            <div class="lbl">Full Network &amp; WireGuard .conf Center</div>
-            <div class="desc" id="proxyAddrText">Validate BYO WireGuard configs &amp; inspect live proxy stats.</div>
-          </div>
-          <div style="display:flex;gap:8px">
-            <button class="btn" id="probeNetBtn">Re-check Health</button>
-            <button class="btn primary" id="openNetworkBtn">Open Tor / VPN Hub</button>
-          </div>
         </div>
       </div>
     </section>
@@ -1444,16 +1397,16 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
   function saveNetwork() {
     send({
       type: "update_network",
-      mode: document.getElementById("routingMode").value,
-      kill_switch: document.getElementById("killSwitch").checked,
-      tor_level: document.getElementById("torLevel").value,
+      mode: "direct",
+      kill_switch: false,
+      tor_level: "standard",
       dns_provider: document.getElementById("dnsProvider").value,
       custom_doh_url: document.getElementById("customDohUrl").value.trim(),
-      tor_socks_addr: document.getElementById("torSocks").value.trim() || "127.0.0.1:9050",
-      wg_socks_addr: document.getElementById("wgSocks").value.trim(),
+      tor_socks_addr: "127.0.0.1:9050",
+      wg_socks_addr: "",
       proxy_bypass_hosts: document.getElementById("proxyBypassHosts").value.trim()
     });
-    document.getElementById("savedStatus").textContent = "Network policy updated.";
+    document.getElementById("savedStatus").textContent = "DNS & network settings saved.";
   }
 
   [
@@ -1468,7 +1421,7 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
     if (el) el.addEventListener("change", saveSettings);
   });
 
-  ["routingMode","killSwitch","torLevel","dnsProvider","customDohUrl","torSocks","wgSocks","proxyBypassHosts"].forEach((id) => {
+  ["dnsProvider","customDohUrl","proxyBypassHosts"].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.addEventListener("change", saveNetwork);
   });
@@ -1481,8 +1434,6 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
   document.getElementById("clearHistoryBtn").onclick = () => send({ type: "clear_history" });
   document.getElementById("resetTotalsBtn").onclick = () => send({ type: "reset_totals" });
   document.getElementById("resetSettingsBtn").onclick = () => send({ type: "reset_settings" });
-  document.getElementById("probeNetBtn").onclick = () => send({ type: "probe_network" });
-  document.getElementById("openNetworkBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://network" });
   document.getElementById("openCheckBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://check" });
   document.getElementById("openAboutBtn").onclick = () => send({ type: "page_navigate", url: "fluxdl://about" });
   document.getElementById("defaultBrowserBtn").onclick = () => send({ type: "open_default_browser_settings" });
@@ -1531,27 +1482,13 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         }
       }
       if (data.network) {
-        document.getElementById("routingMode").value = data.network.mode || "direct";
-        document.getElementById("killSwitch").checked = data.network.kill_switch !== false;
-        document.getElementById("torLevel").value = data.network.tor_level || "standard";
         document.getElementById("dnsProvider").value = data.network.dns_provider || "cloudflare";
         if (document.activeElement !== document.getElementById("customDohUrl")) {
           document.getElementById("customDohUrl").value = data.network.custom_doh_url || "";
         }
-        if (document.activeElement !== document.getElementById("torSocks")) {
-          document.getElementById("torSocks").value = data.network.tor_socks_addr || "127.0.0.1:9050";
-        }
-        if (document.activeElement !== document.getElementById("wgSocks")) {
-          document.getElementById("wgSocks").value = data.network.wg_socks_addr || "";
-        }
         if (document.activeElement !== document.getElementById("proxyBypassHosts")) {
           document.getElementById("proxyBypassHosts").value = data.network.proxy_bypass_hosts || "localhost,127.0.0.1,*.local";
         }
-      }
-      if (data.netHealth) {
-        const t = data.netHealth.tor_connected ? "Tor REACHABLE" : "Tor offline";
-        const w = data.netHealth.wireguard_connected ? "WireGuard REACHABLE" : "WireGuard offline";
-        document.getElementById("netHealthText").textContent = t + " · " + w;
       }
       if (data.proxyAddr) {
         document.getElementById("proxyAddrText").textContent = "Live proxy: http://" + data.proxyAddr;

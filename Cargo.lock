@@ -43,7 +43,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aegis-network"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-proxy"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aegis-network",
  "fluxdl-shields",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "fluxdl-browser"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aegis-network",
  "aegis-proxy",
@@ -1246,7 +1246,7 @@ dependencies = [
 
 [[package]]
 name = "fluxdl-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1273,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "fluxdl-daemon"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1294,7 +1294,7 @@ dependencies = [
 
 [[package]]
 name = "fluxdl-shields"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "adblock",
  "anyhow",
