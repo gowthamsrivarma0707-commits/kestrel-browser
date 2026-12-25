@@ -1,4 +1,4 @@
-# Kestrel × Aegis Browser & FluxDL (v0.6.5)
+# Kestrel × Aegis Browser & FluxDL (v0.7.0)
 
 A lightweight (~5 MB) Rust privacy browser for Windows combining **Brave-grade `adblock-rust` (144k+ rules)**, **Chrome-style Tab Groups & Bookmark Folders**, **Split View**, **Ember self-destructing tabs**, **fail-closed Tor / WireGuard routing**, and the **FluxDL** turbo multi-connection + video/BitTorrent download engine.
 
@@ -11,7 +11,7 @@ A lightweight (~5 MB) Rust privacy browser for Windows combining **Brave-grade `
 - **Split View (`Alt+S`)** — View two tabs side-by-side in one window.
 - **Quick Switcher (`Ctrl+Shift+A`)** — Search open tabs (with group tags), bookmarks (with folders), and history from one popup.
 - **Tab Sleeping** — Toolbar **`Sleep`** button & auto-sleep via WebView2 `MemoryUsageLevel::Low`/`Normal`.
-- **Per-Site Zoom (`Ctrl++` / `Ctrl+-` / `Ctrl+0`)**, **Tab Audio Indicator & Mute (`Alt+M`)**, **Always-on-Top Window Pin**, and **6 Live Themes** (`Obsidian`, `Midnight`, `Emerald`, `Crimson`, `Violet`, `Light`).
+- **Per-Site Zoom (`Ctrl++` / `Ctrl+-` / `Ctrl+0`)**, **Tab Audio Indicator & Mute (`Alt+M`)**, **Always-on-Top Window Pin**, and **12 Live Themes** (`Obsidian`, `Midnight`, `Emerald`, `Crimson`, `Violet`, `Nord`, `Sunset`, `Ocean`, `Rose`, `Forest`, `Solarized`, `Light`).
 - **Search Keyword Bangs** — `!gh`, `!yt`, `!w`, `!rs`, `!docs`, `!ddg`, `!g`, `!b`, `!sp`, `!r`, `!so`, plus custom search templates.
 - **Chrome / Edge Extensions (`fluxdl://extensions`)** — Native WebView2 MV3/MV2 extension support: load unpacked extension folders (`manifest.json`), auto-load from `<data_dir>/extensions/`, live Enable / Disable / Remove, and direct Chrome Web Store / Edge Add-ons links.
 - **Customizable New Tab Wallpapers** — Floating `Customize` drawer with 6 offline gradient presets, local image upload (PNG/JPG/WebP/GIF up to 12 MB), custom `https://` URL, Dim/Blur sliders, and Show Stats/Shortcuts toggles.

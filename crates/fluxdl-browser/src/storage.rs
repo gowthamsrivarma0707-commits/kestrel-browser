@@ -130,6 +130,8 @@ pub struct BrowserSettings {
     pub ember_minutes: u32,
     #[serde(default = "default_true")]
     pub auto_sleep_tabs: bool,
+    #[serde(default)]
+    pub auto_sleep_ram_mb: u64,
     #[serde(default = "default_true")]
     pub intercept_downloads: bool,
     #[serde(default = "default_true")]
@@ -213,6 +215,7 @@ impl Default for BrowserSettings {
             theme: BrowserTheme::Obsidian,
             ember_minutes: 15,
             auto_sleep_tabs: true,
+            auto_sleep_ram_mb: 0,
             intercept_downloads: true,
             block_ads_globally: true,
             https_upgrade: true,

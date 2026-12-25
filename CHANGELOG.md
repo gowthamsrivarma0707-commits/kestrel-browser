@@ -2,6 +2,12 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.7.0] - 2026-12-25
+### Added
+- **Drag-to-Reorder Tabs:** Drag any tab in the tab strip to reorder open tabs (with visual drop indicator and persistent order on restart).
+- **`.crx3` / `.zip` Extension Installer:** Drag and drop `.crx`, `.crx3`, or `.zip` Chrome extension archives onto `fluxdl://extensions` (or paste their file path) — safely strips CRX2/CRX3 headers, validates magic bytes, stages via system `tar`, and loads natively into WebView2.
+- **Auto-Sleep RAM Threshold:** Configurable memory ceiling in Settings (`Off` / `400` / `600` / `800` / `1200` / `1600 MB`) tied directly to the live RAM meter to automatically sleep idle background tabs when RAM exceeds the threshold.
+
 ## [0.6.5] - 2026-12-24
 ### Added
 - **Live RAM Meter (Madify-style Fire Meter):** Real-time memory pill on the toolbar showing Kestrel's working set in MB (green/amber/red thresholds); click it to immediately sleep background tabs.

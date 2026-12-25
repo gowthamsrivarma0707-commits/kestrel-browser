@@ -92,6 +92,8 @@
   .tab.pinned { flex: 0 0 40px; min-width: 40px; max-width: 40px; padding: 0; justify-content: center; }
   .tab.pinned .tab-title, .tab.pinned .tab-close, .tab.pinned .ember-pill { display: none; }
   .tab.sleeping { opacity: 0.65; }
+  .tab.dragging { opacity: 0.42; }
+  .tab.drag-over { box-shadow: inset 3px 0 0 var(--brave); }
   .tab.grouped::after {
     content: ""; position: absolute; left: 6px; right: 6px; bottom: 0; height: 2px;
     background: var(--grp-color, #38bdf8); border-radius: 2px;
@@ -433,6 +435,8 @@
     red: "#f87171", yellow: "#facc15", pink: "#f472b6", grey: "#94a3b8"
   };
 
+  let draggedTabId = null;
+
   function renderTabs(tabs, activeId, groups) {
     const strip = document.getElementById("tabStrip");
     strip.innerHTML = "";
@@ -469,6 +473,32 @@
         + (grp ? " grouped" : "");
       if (grp) el.style.setProperty("--grp-color", GRP_HEX[grp.color] || "#38bdf8");
       el.title = (t.pinned ? "[Pinned] " : "") + (grp ? "[" + grp.name + "] " : "") + (t.incognito ? "[Private] " : "") + (t.title || t.url || "New Tab");
+      el.draggable = true;
+      el.ondragstart = (ev) => {
+        draggedTabId = t.id;
+        el.classList.add("dragging");
+        if (ev.dataTransfer) { ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", String(t.id)); }
+      };
+      el.ondragend = () => {
+        draggedTabId = null;
+        el.classList.remove("dragging");
+        strip.querySelectorAll(".tab.drag-over").forEach((n) => n.classList.remove("drag-over"));
+      };
+      el.ondragover = (ev) => {
+        if (draggedTabId === null || draggedTabId === t.id) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+        el.classList.add("drag-over");
+      };
+      el.ondragleave = () => el.classList.remove("drag-over");
+      el.ondrop = (ev) => {
+        ev.preventDefault();
+        el.classList.remove("drag-over");
+        if (draggedTabId !== null && draggedTabId !== t.id) {
+          send({ type: "move_tab", from_id: draggedTabId, to_id: t.id });
+        }
+        draggedTabId = null;
+      };
       el.onclick = () => send({ type: "switch_tab", id: t.id });
       el.oncontextmenu = (ev) => {
         ev.preventDefault();

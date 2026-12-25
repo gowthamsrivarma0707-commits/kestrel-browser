@@ -21,6 +21,145 @@ pub const OVERLAY_HTML: &str = include_str!("../ui/overlay.html");
 #[allow(dead_code)]
 pub const NEWTAB_HTML: &str = include_str!("../ui/newtab.html");
 
+/// Extracts the raw ZIP payload from a `.crx3`, `.crx2`, or plain `.zip` Chrome extension archive.
+pub(crate) fn strip_crx_header_to_zip(bytes: &[u8]) -> Result<&[u8]> {
+    if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
+        return Ok(bytes);
+    }
+    if bytes.len() < 12 || &bytes[0..4] != b"Cr24" {
+        anyhow::bail!("Not a valid .crx or .zip extension archive");
+    }
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    let offset = match version {
+        2 => {
+            if bytes.len() < 16 {
+                anyhow::bail!("Truncated CRX2 header");
+            }
+            let pk_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+            let sig_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+            16usize
+                .checked_add(pk_len)
+                .and_then(|v| v.checked_add(sig_len))
+                .ok_or_else(|| anyhow::anyhow!("Invalid CRX2 header length"))?
+        }
+        3 => {
+            let hdr_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+            12usize
+                .checked_add(hdr_len)
+                .ok_or_else(|| anyhow::anyhow!("Invalid CRX3 header length"))?
+        }
+        other => anyhow::bail!("Unsupported CRX version {other}"),
+    };
+    let zip = bytes
+        .get(offset..)
+        .ok_or_else(|| anyhow::anyhow!("CRX header exceeds file size"))?;
+    if !zip.starts_with(b"PK\x03\x04") && !zip.starts_with(b"PK\x05\x06") {
+        anyhow::bail!("CRX archive does not contain a valid ZIP payload");
+    }
+    Ok(zip)
+}
+
+#[cfg(feature = "gui")]
+fn sanitize_ext_slug(raw_name: &str) -> String {
+    let stem = raw_name
+        .trim_end_matches(".crx3")
+        .trim_end_matches(".crx")
+        .trim_end_matches(".zip");
+    let cleaned: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == '.' || c == '_');
+    if trimmed.is_empty() {
+        "extension".to_string()
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
+#[cfg(feature = "gui")]
+fn find_manifest_root(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    if dir.join("manifest.json").is_file() {
+        return Some(dir.to_path_buf());
+    }
+    let mut subdirs = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            subdirs.push(p);
+        }
+    }
+    if subdirs.len() == 1 && subdirs[0].join("manifest.json").is_file() {
+        return Some(subdirs.remove(0));
+    }
+    None
+}
+
+#[cfg(feature = "gui")]
+fn extract_ext_archive(
+    bytes: &[u8],
+    raw_name: &str,
+    ext_root: &std::path::Path,
+) -> Result<std::path::PathBuf> {
+    const MAX_EXT_BYTES: usize = 50 * 1024 * 1024;
+    if bytes.len() > MAX_EXT_BYTES {
+        anyhow::bail!("Extension archive exceeds 50 MB limit");
+    }
+    let zip_bytes = strip_crx_header_to_zip(bytes)?;
+    std::fs::create_dir_all(ext_root)?;
+    let slug = sanitize_ext_slug(raw_name);
+    let tmp_zip = ext_root.join(format!(".tmp-{slug}.zip"));
+    let tmp_dir = ext_root.join(format!(".tmp-{slug}"));
+    let _ = std::fs::remove_file(&tmp_zip);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::write(&tmp_zip, zip_bytes)?;
+    std::fs::create_dir_all(&tmp_dir)?;
+
+    let status = std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(&tmp_zip)
+        .arg("-C")
+        .arg(&tmp_dir)
+        .status();
+    let _ = std::fs::remove_file(&tmp_zip);
+    match status {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            anyhow::bail!("Failed to extract archive (tar exited {s})");
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            anyhow::bail!("Failed to invoke tar: {e}");
+        }
+    }
+    let Some(manifest_root) = find_manifest_root(&tmp_dir) else {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        anyhow::bail!("Archive does not contain manifest.json");
+    };
+    let dst = ext_root.join(&slug);
+    let _ = std::fs::remove_dir_all(&dst);
+    if manifest_root == tmp_dir {
+        if std::fs::rename(&tmp_dir, &dst).is_err() {
+            gui::copy_dir_recursive(&tmp_dir, &dst)?;
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+    } else {
+        let moved = std::fs::rename(&manifest_root, &dst).is_ok();
+        if !moved {
+            gui::copy_dir_recursive(&manifest_root, &dst)?;
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+    Ok(dst)
+}
+
 fn portable_data_dir() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
@@ -425,6 +564,7 @@ mod gui {
         NewIncognitoTab(Option<String>),
         ReopenClosedTab,
         SwitchTab(u64),
+        MoveTab { from_id: u64, to_id: u64 },
         CloseTab(u64),
         CloseActiveTab,
         NextTab,
@@ -483,6 +623,7 @@ mod gui {
         UploadNewTabBg { data_url: String },
         ClearNewTabBgUpload { preset: String },
         ExtInstallPath(String),
+        ExtInstallArchive { filename: String, data_url: String },
         ExtToggle { id: String, enabled: bool },
         ExtRemove(String),
         ExtRefresh,
@@ -512,6 +653,7 @@ mod gui {
             theme: BrowserTheme,
             ember_minutes: u32,
             auto_sleep_tabs: bool,
+            auto_sleep_ram_mb: u64,
             block_ads_globally: bool,
             https_upgrade: bool,
             strip_trackers: bool,
@@ -573,6 +715,7 @@ mod gui {
         NewIncognitoTab,
         ReopenTab,
         SwitchTab { id: u64 },
+        MoveTab { from_id: u64, to_id: u64 },
         CloseTab { id: u64 },
         CloseActiveTab,
         NextTab,
@@ -676,6 +819,7 @@ mod gui {
         UploadNewTabBg { data_url: String },
         ClearNewTabBgUpload { preset: String },
         ExtInstallPath { path: String },
+        ExtInstallArchive { filename: String, data_url: String },
         ExtToggle { id: String, enabled: bool },
         ExtRemove { id: String },
         ExtRefresh,
@@ -688,6 +832,8 @@ mod gui {
             ember_minutes: u32,
             #[serde(default = "default_true_flag")]
             auto_sleep_tabs: bool,
+            #[serde(default)]
+            auto_sleep_ram_mb: u64,
             block_ads_globally: bool,
             #[serde(default = "default_true_flag")]
             https_upgrade: bool,
@@ -939,7 +1085,7 @@ mod gui {
         dir
     }
 
-    fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
+    pub(super) fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
         std::fs::create_dir_all(dst)?;
         for entry in std::fs::read_dir(src)? {
             let entry = entry?;
@@ -1983,6 +2129,9 @@ mod gui {
                         BrowserEvent::ClearNewTabBgUpload { preset }
                     }
                     PageMsg::ExtInstallPath { path } => BrowserEvent::ExtInstallPath(path),
+                    PageMsg::ExtInstallArchive { filename, data_url } => {
+                        BrowserEvent::ExtInstallArchive { filename, data_url }
+                    }
                     PageMsg::ExtToggle { id, enabled } => BrowserEvent::ExtToggle { id, enabled },
                     PageMsg::ExtRemove { id } => BrowserEvent::ExtRemove(id),
                     PageMsg::ExtRefresh => BrowserEvent::ExtRefresh,
@@ -1992,6 +2141,7 @@ mod gui {
                         theme,
                         ember_minutes,
                         auto_sleep_tabs,
+                        auto_sleep_ram_mb,
                         block_ads_globally,
                         https_upgrade,
                         strip_trackers,
@@ -2015,6 +2165,7 @@ mod gui {
                         theme,
                         ember_minutes,
                         auto_sleep_tabs,
+                        auto_sleep_ram_mb,
                         block_ads_globally,
                         https_upgrade,
                         strip_trackers,
@@ -2408,6 +2559,9 @@ mod gui {
                         ToolbarMsg::NewIncognitoTab => BrowserEvent::NewIncognitoTab(None),
                         ToolbarMsg::ReopenTab => BrowserEvent::ReopenClosedTab,
                         ToolbarMsg::SwitchTab { id } => BrowserEvent::SwitchTab(id),
+                        ToolbarMsg::MoveTab { from_id, to_id } => {
+                            BrowserEvent::MoveTab { from_id, to_id }
+                        }
                         ToolbarMsg::CloseTab { id } => BrowserEvent::CloseTab(id),
                         ToolbarMsg::CloseActiveTab => BrowserEvent::CloseActiveTab,
                         ToolbarMsg::NextTab => BrowserEvent::NextTab,
@@ -3303,21 +3457,51 @@ mod gui {
                                 false,
                             ));
                         }
+                        BrowserEvent::MoveTab { from_id, to_id } => {
+                            if from_id != to_id {
+                                if let (Some(from_idx), Some(to_idx)) = (
+                                    tabs.iter().position(|t| t.id == from_id),
+                                    tabs.iter().position(|t| t.id == to_id),
+                                ) {
+                                    let moved = tabs.remove(from_idx);
+                                    tabs.insert(to_idx, moved);
+                                    save_session(&tabs, &groups, &store);
+                                }
+                            }
+                        }
                         BrowserEvent::TickEmber => {
                             let now = Instant::now();
-                            // Idle auto-sleep: only sleep background tabs idle >= 10 minutes
-                            // (prevents stutter when rapidly switching between active tabs).
-                            if store.borrow().data.settings.auto_sleep_tabs {
+                            // Idle auto-sleep: sleep background tabs idle >= 10 minutes, or immediately
+                            // when RAM usage reaches the configured auto_sleep_ram_mb threshold.
+                            let (auto_sleep, ram_limit_mb) = {
+                                let s = store.borrow();
+                                (
+                                    s.data.settings.auto_sleep_tabs,
+                                    s.data.settings.auto_sleep_ram_mb,
+                                )
+                            };
+                            if auto_sleep {
                                 let idle_limit = Duration::from_secs(600);
+                                let over_ram = ram_limit_mb > 0 && current_ram_mb() >= ram_limit_mb;
+                                let mut ram_slept = 0usize;
                                 for t in &mut tabs {
                                     if t.id != active_id
                                         && Some(t.id) != split_tab_id
                                         && !t.pinned
                                         && !t.sleeping
-                                        && now.duration_since(t.last_active) >= idle_limit
+                                        && (over_ram || now.duration_since(t.last_active) >= idle_limit)
                                     {
                                         set_tab_sleep(t, true);
+                                        if over_ram {
+                                            ram_slept += 1;
+                                        }
                                     }
+                                }
+                                if ram_slept > 0 {
+                                    toast = Some((
+                                        format!("RAM limit ({ram_limit_mb} MB) hit — slept {ram_slept} tab(s)"),
+                                        false,
+                                    ));
                                 }
                             }
                             let expired: Vec<u64> = tabs
@@ -3997,8 +4181,33 @@ mod gui {
                         }
                         BrowserEvent::ExtInstallPath(raw_path) => {
                             let src = std::path::PathBuf::from(raw_path.trim());
-                            if !src.join("manifest.json").is_file() {
-                                toast = Some(("Folder must contain manifest.json".to_string(), true));
+                            let lower_ext = src
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .map(|e| e.to_ascii_lowercase())
+                                .unwrap_or_default();
+                            if src.is_file() && matches!(lower_ext.as_str(), "crx" | "crx3" | "zip") {
+                                let fname = src
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("extension.zip")
+                                    .to_string();
+                                match std::fs::read(&src)
+                                    .map_err(anyhow::Error::from)
+                                    .and_then(|bytes| extract_ext_archive(&bytes, &fname, &extensions_dir()))
+                                {
+                                    Ok(dst) => {
+                                        if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                            wv2_add_extension(tab, &dst, proxy.clone());
+                                        }
+                                        toast = Some(("Installing extension archive...".to_string(), false));
+                                    }
+                                    Err(e) => {
+                                        toast = Some((format!("Extension install failed: {e}"), true));
+                                    }
+                                }
+                            } else if !src.join("manifest.json").is_file() {
+                                toast = Some(("Provide a folder with manifest.json or a .crx/.crx3/.zip file".to_string(), true));
                             } else {
                                 let slug = src
                                     .file_name()
@@ -4036,6 +4245,28 @@ mod gui {
                                     wv2_add_extension(tab, &target, proxy.clone());
                                 }
                                 toast = Some(("Installing Chrome extension...".to_string(), false));
+                            }
+                        }
+                        BrowserEvent::ExtInstallArchive { filename, data_url } => {
+                            use base64::Engine as _;
+                            let b64 = data_url
+                                .split_once(',')
+                                .map(|(_, rest)| rest)
+                                .unwrap_or(&data_url);
+                            match base64::engine::general_purpose::STANDARD
+                                .decode(b64)
+                                .map_err(anyhow::Error::from)
+                                .and_then(|bytes| extract_ext_archive(&bytes, &filename, &extensions_dir()))
+                            {
+                                Ok(dst) => {
+                                    if let Some(tab) = tabs.iter().find(|t| t.id == active_id) {
+                                        wv2_add_extension(tab, &dst, proxy.clone());
+                                    }
+                                    toast = Some(("Installing extension archive...".to_string(), false));
+                                }
+                                Err(e) => {
+                                    toast = Some((format!("Extension install failed: {e}"), true));
+                                }
                             }
                         }
                         BrowserEvent::ExtToggle { id, enabled } => {
@@ -4115,6 +4346,7 @@ mod gui {
                             theme,
                             ember_minutes,
                             auto_sleep_tabs,
+                            auto_sleep_ram_mb,
                             block_ads_globally,
                             https_upgrade,
                             strip_trackers,
@@ -4144,6 +4376,7 @@ mod gui {
                                 s.data.settings.theme = theme;
                                 s.data.settings.ember_minutes = ember_minutes;
                                 s.data.settings.auto_sleep_tabs = auto_sleep_tabs;
+                                s.data.settings.auto_sleep_ram_mb = auto_sleep_ram_mb;
                                 s.data.settings.block_ads_globally = block_ads_globally;
                                 s.data.settings.https_upgrade = https_upgrade;
                                 s.data.settings.strip_trackers = strip_trackers;
@@ -4531,4 +4764,36 @@ fn run_browser(_startup_url: Option<String>) -> Result<()> {
            (Uses WebView2 on Windows, WebKit on macOS, WebKitGTK on Linux)"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod crx_tests {
+    use super::strip_crx_header_to_zip;
+
+    #[test]
+    fn strips_crx3_crx2_and_passes_zip() {
+        let zip = b"PK\x03\x04dummy-zip";
+        assert_eq!(strip_crx_header_to_zip(zip).unwrap(), zip);
+
+        let mut crx3 = Vec::new();
+        crx3.extend_from_slice(b"Cr24");
+        crx3.extend_from_slice(&3u32.to_le_bytes());
+        crx3.extend_from_slice(&4u32.to_le_bytes());
+        crx3.extend_from_slice(b"HDR!");
+        crx3.extend_from_slice(zip);
+        assert_eq!(strip_crx_header_to_zip(&crx3).unwrap(), zip);
+
+        let mut crx2 = Vec::new();
+        crx2.extend_from_slice(b"Cr24");
+        crx2.extend_from_slice(&2u32.to_le_bytes());
+        crx2.extend_from_slice(&2u32.to_le_bytes());
+        crx2.extend_from_slice(&3u32.to_le_bytes());
+        crx2.extend_from_slice(b"PK");
+        crx2.extend_from_slice(b"SIG");
+        crx2.extend_from_slice(zip);
+        assert_eq!(strip_crx_header_to_zip(&crx2).unwrap(), zip);
+
+        assert!(strip_crx_header_to_zip(b"NOT_AN_ARCHIVE").is_err());
+        assert!(strip_crx_header_to_zip(b"Cr24\x03\x00\x00\x00\xff\x00\x00\x00").is_err());
+    }
 }

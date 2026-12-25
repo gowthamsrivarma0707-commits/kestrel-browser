@@ -985,6 +985,20 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         </div>
         <div class="row">
           <div>
+            <div class="lbl">Auto-Sleep RAM Threshold</div>
+            <div class="desc">Automatically sleep idle background tabs when Kestrel's working set reaches this limit.</div>
+          </div>
+          <select id="autoSleepRamMb">
+            <option value="0">Off (10-min idle only)</option>
+            <option value="400">400 MB</option>
+            <option value="600">600 MB</option>
+            <option value="800">800 MB</option>
+            <option value="1200">1200 MB</option>
+            <option value="1600">1600 MB</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
             <div class="lbl">Show Bookmarks Bar</div>
             <div class="desc">Display saved quick-access bookmarks right below the address bar.</div>
           </div>
@@ -1402,6 +1416,7 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         theme: document.getElementById("themeSelect").value,
         ember_minutes: Number(document.getElementById("emberMinutes").value) || 0,
         auto_sleep_tabs: document.getElementById("autoSleepTabs").checked,
+        auto_sleep_ram_mb: Number(document.getElementById("autoSleepRamMb").value) || 0,
         block_ads_globally: document.getElementById("blockAdsGlobally").checked,
         https_upgrade: document.getElementById("httpsUpgrade").checked,
         strip_trackers: document.getElementById("stripTrackers").checked,
@@ -1442,7 +1457,7 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
   }
 
   [
-    "searchEngine","themeSelect","emberMinutes","autoSleepTabs",
+    "searchEngine","themeSelect","emberMinutes","autoSleepTabs","autoSleepRamMb",
     "showBookmarksBar","restoreSession","customSearchTemplate","homeUrl",
     "blockAdsGlobally","httpsUpgrade","stripTrackers","fingerprintFarbling",
     "sendPrivacyHeaders","clearHistoryOnExit","clearCookiesOnExit",
@@ -1485,6 +1500,7 @@ pub const SETTINGS_HTML: &str = r##"<!doctype html>
         document.getElementById("themeSelect").value = s.theme || "obsidian";
         document.getElementById("emberMinutes").value = String(s.ember_minutes ?? 15);
         document.getElementById("autoSleepTabs").checked = s.auto_sleep_tabs !== false;
+        document.getElementById("autoSleepRamMb").value = String(s.auto_sleep_ram_mb || 0);
         document.getElementById("showBookmarksBar").checked = s.show_bookmarks_bar !== false;
         document.getElementById("restoreSession").checked = s.restore_session !== false;
         if (document.activeElement !== document.getElementById("homeUrl")) {
@@ -2611,17 +2627,21 @@ pub const EXTENSIONS_HTML: &str = r##"<!doctype html>
     </div>
 
     <div class="card">
-      <div style="font-size:13.5px;font-weight:600">Load Unpacked Extension</div>
+      <div style="font-size:13.5px;font-weight:600">Load Extension (Folder, .crx3, or .zip)</div>
       <form class="row" id="loadForm">
-        <input type="text" id="extPathInput" placeholder="Paste folder path containing manifest.json (e.g. C:\Extensions\uBlock0.chromium)" />
+        <input type="text" id="extPathInput" placeholder="Paste folder path, or .crx / .crx3 / .zip file path (e.g. C:\Downloads\uBlock.crx)" />
         <button type="submit" class="btn primary">Install Extension</button>
       </form>
+      <div id="extDropZone" style="border:1.5px dashed var(--border);border-radius:10px;padding:14px;text-align:center;font-size:12.5px;color:var(--muted);cursor:pointer;transition:border-color 140ms ease,background 140ms ease">
+        Drag &amp; drop a <strong>.crx</strong>, <strong>.crx3</strong>, or <strong>.zip</strong> extension file here — or click to browse
+        <input type="file" id="extFileInput" accept=".crx,.crx3,.zip" style="display:none" />
+      </div>
       <div class="row">
         <button class="btn" id="cwsBtn">Browse Chrome Web Store</button>
         <button class="btn" id="edgeBtn">Browse Edge Add-ons</button>
       </div>
       <div class="note">
-        <strong>How Google Chrome extensions work in Kestrel:</strong> WebView2 runs real Chromium MV3/MV2 extensions, but Google does not expose Chrome Web Store's proprietary one-click installer popup to third-party WebView2 browsers. Download or unpack any Chrome extension folder (with <code>manifest.json</code>) and paste its path above — or drop it into your Kestrel <code>extensions/</code> folder to auto-load on every startup.
+        <strong>How Google Chrome extensions work in Kestrel:</strong> WebView2 runs real Chromium MV3/MV2 extensions, but Google does not expose Chrome Web Store's proprietary one-click installer popup to third-party WebView2 browsers. Drop a <code>.crx</code>/<code>.crx3</code>/<code>.zip</code> archive above, paste an unpacked folder path (with <code>manifest.json</code>), or copy folders into your Kestrel <code>extensions/</code> folder to auto-load on every startup.
       </div>
     </div>
 
@@ -2635,6 +2655,40 @@ pub const EXTENSIONS_HTML: &str = r##"<!doctype html>
     if (!p) return;
     send({ type: "ext_install_path", path: p });
     document.getElementById("extPathInput").value = "";
+  });
+  const dropZone = document.getElementById("extDropZone");
+  const fileInput = document.getElementById("extFileInput");
+  function handleExtFile(file) {
+    if (!file) return;
+    if (file.size > 50 * 1024 * 1024) {
+      dropZone.textContent = "Archive exceeds 50 MB limit.";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        send({ type: "ext_install_archive", filename: file.name || "extension.zip", data_url: reader.result });
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+  dropZone.onclick = () => fileInput.click();
+  fileInput.onchange = () => { handleExtFile(fileInput.files && fileInput.files[0]); fileInput.value = ""; };
+  dropZone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropZone.style.borderColor = "#fb542b";
+    dropZone.style.background = "rgba(251,84,43,0.08)";
+  });
+  dropZone.addEventListener("dragleave", () => {
+    dropZone.style.borderColor = "var(--border)";
+    dropZone.style.background = "transparent";
+  });
+  dropZone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropZone.style.borderColor = "var(--border)";
+    dropZone.style.background = "transparent";
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    handleExtFile(file);
   });
   document.getElementById("openDirBtn").onclick = () => send({ type: "ext_open_folder" });
   document.getElementById("refreshBtn").onclick = () => send({ type: "ext_refresh" });
