@@ -127,9 +127,9 @@ async fn socks5_connector_uses_remote_domain_dns_and_proxies_traffic() {
 
     tokio::spawn(async move {
         let (mut client, _) = socks_listener.accept().await.unwrap();
-        let mut greet = [0u8; 3];
+        let mut greet = [0u8; 4];
         client.read_exact(&mut greet).await.unwrap();
-        assert_eq!(&greet, &[0x05, 0x01, 0x00]);
+        assert_eq!(&greet, &[0x05, 0x02, 0x00, 0x02]);
         client.write_all(&[0x05, 0x00]).await.unwrap();
 
         let mut hdr = [0u8; 4];
@@ -173,6 +173,76 @@ async fn socks5_connector_uses_remote_domain_dns_and_proxies_traffic() {
     assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200 OK"));
     assert_eq!(*captured_atyp.read().await, 0x03);
     assert_eq!(captured_host.read().await.as_str(), "remote.example.test");
+}
+
+#[tokio::test]
+async fn socks5_connector_sends_rfc1929_isolation_auth() {
+    let target = spawn_echo_http_server().await;
+    let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socks_addr = socks_listener.local_addr().unwrap();
+    let captured_user = Arc::new(RwLock::new(String::new()));
+    let captured_user_task = Arc::clone(&captured_user);
+
+    tokio::spawn(async move {
+        let (mut cli, _) = socks_listener.accept().await.unwrap();
+        // Read VER, NMETHODS
+        let mut head = [0u8; 2];
+        cli.read_exact(&mut head).await.unwrap();
+        assert_eq!(head[0], 0x05);
+        let mut methods = vec![0u8; head[1] as usize];
+        cli.read_exact(&mut methods).await.unwrap();
+        assert!(methods.contains(&0x02), "expected RFC 1929 method offer");
+        // Select USERNAME/PASSWORD (0x02)
+        cli.write_all(&[0x05, 0x02]).await.unwrap();
+
+        // Read RFC 1929 auth frame
+        let mut ver_ulen = [0u8; 2];
+        cli.read_exact(&mut ver_ulen).await.unwrap();
+        assert_eq!(ver_ulen[0], 0x01);
+        let mut uname = vec![0u8; ver_ulen[1] as usize];
+        cli.read_exact(&mut uname).await.unwrap();
+        let mut plen = [0u8; 1];
+        cli.read_exact(&mut plen).await.unwrap();
+        let mut pass = vec![0u8; plen[0] as usize];
+        cli.read_exact(&mut pass).await.unwrap();
+        *captured_user_task.write().await = String::from_utf8_lossy(&uname).to_string();
+        cli.write_all(&[0x01, 0x00]).await.unwrap();
+
+        // Read CONNECT request
+        let mut req_head = [0u8; 4];
+        cli.read_exact(&mut req_head).await.unwrap();
+        assert_eq!(req_head[3], 0x03);
+        let mut dlen = [0u8; 1];
+        cli.read_exact(&mut dlen).await.unwrap();
+        let mut host = vec![0u8; dlen[0] as usize];
+        cli.read_exact(&mut host).await.unwrap();
+        let mut port_b = [0u8; 2];
+        cli.read_exact(&mut port_b).await.unwrap();
+
+        let mut upstream = TcpStream::connect(target).await.unwrap();
+        cli.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+            .await
+            .unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut cli, &mut upstream).await;
+    });
+
+    let mut s = aegis_proxy::Socks5Connector::new(socks_addr.to_string())
+        .connect(aegis_proxy::ConnectRequest {
+            host: "isolated.example.test".to_string(),
+            port: target.port(),
+            isolation_key: Some("fp:isolated.example.test".into()),
+            timeout: std::time::Duration::from_secs(5),
+        })
+        .await
+        .unwrap();
+
+    s.write_all(b"GET /iso HTTP/1.1\r\nHost: isolated.example.test\r\n\r\n")
+        .await
+        .unwrap();
+    let mut resp = Vec::new();
+    let _ = s.read_to_end(&mut resp).await;
+    assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200 OK"));
+    assert_eq!(*captured_user.read().await, "fp:isolated.example.test");
 }
 
 #[tokio::test]

@@ -1,6 +1,21 @@
-# Kestrel × Aegis Browser & FluxDL (v0.7.0)
+# Kestrel × Aegis Browser & FluxDL (v0.8.0)
 
 A lightweight (~5 MB) Rust privacy browser for Windows combining **Brave-grade `adblock-rust` (144k+ rules)**, **Chrome-style Tab Groups & Bookmark Folders**, **Split View**, **Ember self-destructing tabs**, **fail-closed Tor / WireGuard routing**, and the **FluxDL** turbo multi-connection + video/BitTorrent download engine.
+
+- **RFC 1929 SOCKS5 Stream Isolation** — Sends per-site `isolation_key` credentials to Tor daemons (`IsolateSOCKSAuth`) so different websites never share the same circuit (falls back seamlessly to no-auth `0x00` proxies).
+- **Windows Code Signing Guide** — See [`.github/SIGNPATH.md`](.github/SIGNPATH.md) and [`scripts/sign-windows.ps1`](scripts/sign-windows.ps1) for Authenticode signing setup (releases are currently unsigned until a trusted CA / SignPath Foundation cert is attached).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Toolbar & Overlay (tao / wry)"] --> Core["fluxdl-browser"]
+    Core --> Shields["fluxdl-shields (adblock-rust)"]
+    Core --> Proxy["aegis-proxy (Tokio HTTP/CONNECT)"]
+    Proxy --> Net["aegis-network (Kill-Switch & Policy)"]
+    Proxy -->|RFC 1928/1929 SOCKS5| Tor["Tor / WireGuard Proxy"]
+    Core --> Daemon["fluxdl-daemon (HTTP / yt-dlp / Torrent)"]
+```
 
 ## Standout Features
 

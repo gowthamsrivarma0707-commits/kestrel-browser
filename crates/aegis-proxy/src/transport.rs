@@ -74,15 +74,43 @@ impl UpstreamConnector for Socks5Connector {
             };
             let _ = stream.set_nodelay(true);
 
-            // Greeting: VER=5, NMETHODS=1, NO AUTH (0x00)
-            // When isolation_key is present and Tor supports username/password auth isolation,
-            // future upgrades can offer method 0x02; no-auth keeps full compatibility with all SOCKS5 daemons.
+            // Greeting: when an isolation_key is present, offer both NO AUTH (0x00)
+            // and RFC 1929 USERNAME/PASSWORD (0x02) so Tor daemons automatically isolate
+            // circuits per first-party site (`IsolateSOCKSAuth`).
             let handshake = async {
-                stream.write_all(&[0x05, 0x01, 0x00]).await?;
+                let iso = req.isolation_key.as_deref().filter(|s| !s.is_empty());
+                if iso.is_some() {
+                    stream.write_all(&[0x05, 0x02, 0x00, 0x02]).await?;
+                } else {
+                    stream.write_all(&[0x05, 0x01, 0x00]).await?;
+                }
                 let mut greet_resp = [0u8; 2];
                 stream.read_exact(&mut greet_resp).await?;
-                if greet_resp[0] != 0x05 || greet_resp[1] != 0x00 {
+                if greet_resp[0] != 0x05 {
                     return Err(ProxyError::BadGateway("SOCKS5 greeting rejected".into()));
+                }
+                match greet_resp[1] {
+                    0x00 => {}
+                    0x02 => {
+                        let uname = iso.unwrap_or("kestrel").as_bytes();
+                        let ulen = uname.len().min(255);
+                        let passwd = b"kestrel";
+                        let mut auth = Vec::with_capacity(3 + ulen + passwd.len());
+                        auth.push(0x01); // RFC 1929 auth version
+                        auth.push(ulen as u8);
+                        auth.extend_from_slice(&uname[..ulen]);
+                        auth.push(passwd.len() as u8);
+                        auth.extend_from_slice(passwd);
+                        stream.write_all(&auth).await?;
+                        let mut auth_resp = [0u8; 2];
+                        stream.read_exact(&mut auth_resp).await?;
+                        if auth_resp[0] != 0x01 || auth_resp[1] != 0x00 {
+                            return Err(ProxyError::BadGateway(
+                                "SOCKS5 RFC 1929 isolation auth rejected".into(),
+                            ));
+                        }
+                    }
+                    _ => return Err(ProxyError::BadGateway("SOCKS5 auth method rejected".into())),
                 }
 
                 // CONNECT request with domain name (ATYP=0x03) so proxy resolves DNS remotely.

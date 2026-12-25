@@ -2,6 +2,12 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.8.0] - 2026-12-25
+### Added
+- **RFC 1929 SOCKS5 Stream Isolation (`aegis-proxy`):** `Socks5Connector` now negotiates username/password auth (`0x02`) when a first-party `isolation_key` is set, giving real Tor daemons automatic per-site circuit isolation (`IsolateSOCKSAuth`) while staying backward-compatible with no-auth (`0x00`) proxies.
+- **SignPath Foundation Guide (`.github/SIGNPATH.md`):** Ready-to-submit checklist for free OSS Authenticode signing to resolve Windows Smart App Control warnings permanently.
+- **Architecture Diagram (`README.md`):** Added a Mermaid overview showing WebView2, `adblock-rust`, `aegis-proxy`, and `fluxdl-daemon`.
+
 ## [0.7.0] - 2026-12-25
 ### Added
 - **Drag-to-Reorder Tabs:** Drag any tab in the tab strip to reorder open tabs (with visual drop indicator and persistent order on restart).
