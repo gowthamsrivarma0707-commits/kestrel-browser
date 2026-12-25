@@ -2,6 +2,10 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.8.3] - 2026-12-25
+### Fixed
+- **Background Audio / YouTube Protection:** Both automatic (`TickEmber` idle & RAM threshold) and manual (`SleepBackgroundTabs`) tab sleeping now skip tabs actively playing audio (`!is_tab_playing_audio(t)`), plus manual sleep now respects pinned and split-view tabs.
+
 ## [0.8.2] - 2026-12-25
 ### Fixed
 - **Wired `max_download_mbps` Speed Limiter:** The Max Download Speed setting in Kestrel now flows end-to-end into `fluxdl-core` — pacing segmented/single HTTP downloads via chunk throttling and passing `--limit-rate` (and `aria2c --max-download-limit`) to `yt-dlp`.

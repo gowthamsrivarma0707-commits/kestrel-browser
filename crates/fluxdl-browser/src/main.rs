@@ -3448,7 +3448,12 @@ mod gui {
                         BrowserEvent::SleepBackgroundTabs => {
                             let mut count = 0usize;
                             for t in &mut tabs {
-                                if t.id != active_id {
+                                if t.id != active_id
+                                    && Some(t.id) != split_tab_id
+                                    && !t.pinned
+                                    && !t.sleeping
+                                    && !is_tab_playing_audio(t)
+                                {
                                     set_tab_sleep(t, true);
                                     count += 1;
                                 }
@@ -3494,6 +3499,7 @@ mod gui {
                                         && Some(t.id) != split_tab_id
                                         && !t.pinned
                                         && !t.sleeping
+                                        && !is_tab_playing_audio(t)
                                         && (over_ram || now.duration_since(t.last_active) >= idle_limit)
                                     {
                                         set_tab_sleep(t, true);
