@@ -439,12 +439,23 @@ mod gui {
       if (window.__fluxdlShortcuts) return;
       window.__fluxdlShortcuts = true;
       window.addEventListener("keydown", function(e){
-        if (e.ctrlKey || e.metaKey) {
+        var act = null;
+        if (e.key === "F5") {
+          act = "reload";
+        } else if (e.key === "F6") {
+          act = "focus_omnibox";
+        } else if (e.key === "F11") {
+          act = "toggle_fullscreen";
+        } else if (e.ctrlKey || e.metaKey) {
           var k = (e.key || "").toLowerCase();
-          var act = null;
           if (e.shiftKey && k === "t") act = "reopen_tab";
           else if (e.shiftKey && k === "n") act = "new_incognito_tab";
           else if (e.shiftKey && k === "a") act = "open_switcher";
+          else if (e.shiftKey && k === "b") act = "toggle_bookmarks_bar";
+          else if (e.shiftKey && k === "tab") act = "prev_tab";
+          else if (k === "tab" || e.key === "PageDown") act = "next_tab";
+          else if (e.key === "PageUp") act = "prev_tab";
+          else if (k >= "1" && k <= "9") act = "jump_" + k;
           else if (k === "=" || k === "+") act = "zoom_in";
           else if (k === "-") act = "zoom_out";
           else if (k === "0") act = "zoom_reset";
@@ -457,26 +468,20 @@ mod gui {
           else if (k === "h") act = "history";
           else if (k === "b") act = "bookmarks";
           else if (k === "j") act = "downloads";
-          else if (k === "tab") act = "next_tab";
-          if (act) {
-            e.preventDefault();
-            if (window.ipc && window.ipc.postMessage) {
-              window.ipc.postMessage(JSON.stringify({ type: "shortcut", action: act }));
-            }
-          }
+          else if (k === ",") act = "settings";
         } else if (e.altKey) {
           var ak = (e.key || "").toLowerCase();
-          var aact = ak === "p" ? "toggle_pin" : ak === "m" ? "toggle_mute" : ak === "s" ? "toggle_split" : null;
-          if (aact) {
-            e.preventDefault();
-            if (window.ipc && window.ipc.postMessage) {
-              window.ipc.postMessage(JSON.stringify({ type: "shortcut", action: aact }));
-            }
-          }
-        } else if (e.key === "F5") {
+          if (ak === "p") act = "toggle_pin";
+          else if (ak === "m") act = "toggle_mute";
+          else if (ak === "s") act = "toggle_split";
+          else if (ak === "d") act = "focus_omnibox";
+          else if (e.key === "ArrowLeft") act = "back";
+          else if (e.key === "ArrowRight") act = "forward";
+        }
+        if (act) {
           e.preventDefault();
           if (window.ipc && window.ipc.postMessage) {
-            window.ipc.postMessage(JSON.stringify({ type: "shortcut", action: "reload" }));
+            window.ipc.postMessage(JSON.stringify({ type: "shortcut", action: act }));
           }
         }
       }, true);
@@ -571,6 +576,10 @@ mod gui {
         CloseTab(u64),
         CloseActiveTab,
         NextTab,
+        PrevTab,
+        JumpToTab(usize),
+        ToggleBookmarksBar,
+        ToggleFullscreen,
         TogglePinActive,
         TogglePin(u64),
         ToggleMuteActive,
@@ -722,6 +731,10 @@ mod gui {
         CloseTab { id: u64 },
         CloseActiveTab,
         NextTab,
+        PrevTab,
+        JumpToTab { index: usize },
+        ToggleBookmarksBar,
+        ToggleFullscreen,
         TogglePin,
         TogglePinId { id: u64 },
         ToggleMute,
@@ -1926,6 +1939,101 @@ mod gui {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    fn attach_webview2_shortcuts(webview: &WebView, proxy: EventLoopProxy<BrowserEvent>) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+        };
+        use webview2_com::AcceleratorKeyPressedEventHandler;
+        use wry::WebViewExtWindows;
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetKeyState(n_virt_key: i32) -> i16;
+        }
+        let key_down = |vk: i32| unsafe { (GetKeyState(vk) as u16 & 0x8000) != 0 };
+
+        let controller = webview.controller();
+        let mut token = 0i64;
+        unsafe {
+            let _ = controller.add_AcceleratorKeyPressed(
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut kind = Default::default();
+                    let _ = args.KeyEventKind(&mut kind);
+                    if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                        && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                    {
+                        return Ok(());
+                    }
+                    let mut vk = 0u32;
+                    let _ = args.VirtualKey(&mut vk);
+                    let ctrl = key_down(0x11);
+                    let shift = key_down(0x10);
+                    let alt = key_down(0x12);
+
+                    let ev = match (ctrl, shift, alt, vk) {
+                        // Function keys
+                        (false, false, false, 0x74) => Some(BrowserEvent::Reload), // F5
+                        (false, false, false, 0x75) => Some(BrowserEvent::FocusOmnibox), // F6
+                        (false, false, false, 0x7A) => Some(BrowserEvent::ToggleFullscreen), // F11
+                        // Alt shortcuts
+                        (false, false, true, 0x25) => Some(BrowserEvent::Back), // Alt+Left
+                        (false, false, true, 0x27) => Some(BrowserEvent::Forward), // Alt+Right
+                        (false, false, true, 0x44) => Some(BrowserEvent::FocusOmnibox), // Alt+D
+                        (false, false, true, 0x4D) => Some(BrowserEvent::ToggleMuteActive), // Alt+M
+                        (false, false, true, 0x50) => Some(BrowserEvent::TogglePinActive), // Alt+P
+                        (false, false, true, 0x53) => Some(BrowserEvent::ToggleSplit), // Alt+S
+                        // Ctrl+Shift shortcuts
+                        (true, true, false, 0x54) => Some(BrowserEvent::ReopenClosedTab), // Ctrl+Shift+T
+                        (true, true, false, 0x4E) => Some(BrowserEvent::NewIncognitoTab(None)), // Ctrl+Shift+N
+                        (true, true, false, 0x41) => Some(BrowserEvent::OpenSwitcher), // Ctrl+Shift+A
+                        (true, true, false, 0x42) => Some(BrowserEvent::ToggleBookmarksBar), // Ctrl+Shift+B
+                        (true, true, false, 0x52) => Some(BrowserEvent::Reload), // Ctrl+Shift+R
+                        (true, true, false, 0x09) => Some(BrowserEvent::PrevTab), // Ctrl+Shift+Tab
+                        // Ctrl shortcuts
+                        (true, false, false, 0x54) => Some(BrowserEvent::NewTab(None)), // Ctrl+T
+                        (true, false, false, 0x57) => Some(BrowserEvent::CloseActiveTab), // Ctrl+W
+                        (true, false, false, 0x4C) => Some(BrowserEvent::FocusOmnibox), // Ctrl+L
+                        (true, false, false, 0x46) => Some(BrowserEvent::FindInPage), // Ctrl+F
+                        (true, false, false, 0x52) => Some(BrowserEvent::Reload), // Ctrl+R
+                        (true, false, false, 0x44) => Some(BrowserEvent::ToggleBookmark), // Ctrl+D
+                        (true, false, false, 0x48) => {
+                            Some(BrowserEvent::OpenInternal(INTERNAL_HISTORY.to_string()))
+                        } // Ctrl+H
+                        (true, false, false, 0x42) => {
+                            Some(BrowserEvent::OpenInternal(INTERNAL_BOOKMARKS.to_string()))
+                        } // Ctrl+B
+                        (true, false, false, 0x4A) => Some(BrowserEvent::OpenDownloads), // Ctrl+J
+                        (true, false, false, 0xBC) => {
+                            Some(BrowserEvent::OpenInternal(INTERNAL_SETTINGS.to_string()))
+                        } // Ctrl+,
+                        (true, false, false, 0x09) | (true, false, false, 0x22) => {
+                            Some(BrowserEvent::NextTab)
+                        } // Ctrl+Tab / Ctrl+PgDn
+                        (true, false, false, 0x21) => Some(BrowserEvent::PrevTab), // Ctrl+PgUp
+                        (true, _, false, 0xBB) => Some(BrowserEvent::ZoomIn), // Ctrl+= / Ctrl++
+                        (true, false, false, 0xBD) => Some(BrowserEvent::ZoomOut), // Ctrl+-
+                        (true, false, false, 0x30) => Some(BrowserEvent::ZoomReset), // Ctrl+0
+                        (true, false, false, k @ 0x31..=0x39) => {
+                            Some(BrowserEvent::JumpToTab((k - 0x31) as usize))
+                        } // Ctrl+1..9
+                        _ => None,
+                    };
+                    if let Some(ev) = ev {
+                        let _ = args.SetHandled(true);
+                        let _ = proxy.send_event(ev);
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn attach_webview2_shortcuts(_webview: &WebView, _proxy: EventLoopProxy<BrowserEvent>) {}
+
     #[cfg(not(target_os = "windows"))]
     fn attach_network_adblock(
         _webview: &WebView,
@@ -2072,6 +2180,17 @@ mod gui {
                         }
                         "downloads" => Some(BrowserEvent::OpenDownloads),
                         "next_tab" => Some(BrowserEvent::NextTab),
+                        "prev_tab" => Some(BrowserEvent::PrevTab),
+                        "toggle_bookmarks_bar" => Some(BrowserEvent::ToggleBookmarksBar),
+                        "toggle_fullscreen" => Some(BrowserEvent::ToggleFullscreen),
+                        "back" => Some(BrowserEvent::Back),
+                        "forward" => Some(BrowserEvent::Forward),
+                        "settings" => Some(BrowserEvent::OpenInternal(INTERNAL_SETTINGS.to_string())),
+                        other if other.starts_with("jump_") => other
+                            .strip_prefix("jump_")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .filter(|&n| (1..=9).contains(&n))
+                            .map(|n| BrowserEvent::JumpToTab(n - 1)),
                         _ => None,
                     };
                     if let Some(ev) = ev {
@@ -2399,6 +2518,7 @@ mod gui {
             daemon_port,
             proxy.clone(),
         );
+        attach_webview2_shortcuts(&webview, proxy.clone());
 
         let ember_expires_at = if incognito {
             let mins = store.borrow().data.settings.ember_minutes;
@@ -2570,6 +2690,10 @@ mod gui {
                         ToolbarMsg::CloseTab { id } => BrowserEvent::CloseTab(id),
                         ToolbarMsg::CloseActiveTab => BrowserEvent::CloseActiveTab,
                         ToolbarMsg::NextTab => BrowserEvent::NextTab,
+                        ToolbarMsg::PrevTab => BrowserEvent::PrevTab,
+                        ToolbarMsg::JumpToTab { index } => BrowserEvent::JumpToTab(index),
+                        ToolbarMsg::ToggleBookmarksBar => BrowserEvent::ToggleBookmarksBar,
+                        ToolbarMsg::ToggleFullscreen => BrowserEvent::ToggleFullscreen,
                         ToolbarMsg::TogglePin => BrowserEvent::TogglePinActive,
                         ToolbarMsg::TogglePinId { id } => BrowserEvent::TogglePin(id),
                         ToolbarMsg::ToggleMute => BrowserEvent::ToggleMuteActive,
@@ -2612,6 +2736,7 @@ mod gui {
             use wry::WebViewExtWindows;
             let _ = toolbar.set_theme(wry::Theme::Dark);
         }
+        attach_webview2_shortcuts(&toolbar, proxy.clone());
 
         let proxy_ov = proxy.clone();
         let overlay = WebViewBuilder::new()
@@ -2710,6 +2835,7 @@ mod gui {
         let mut tabs: Vec<Tab> = Vec::new();
         let mut groups: Vec<TabGroupInfo> = store.borrow().data.tab_groups.clone();
         let mut closed_tabs: Vec<String> = Vec::new();
+        let mut is_fullscreen = false;
         let mut split_tab_id: Option<u64> = None;
         let mut always_on_top = false;
         let mut selected_bm_folder: Option<String> = None;
@@ -3098,6 +3224,8 @@ mod gui {
                                     }
                                     tabs.push(tab);
                                     active_id = new_id;
+                                    let tbh = current_toolbar_height(&store.borrow());
+                                    layout_tabs(&window, &mut tabs, active_id, split_tab_id, tbh, true);
                                     save_session(&tabs, &groups, &store);
                                 }
                             } else {
@@ -3123,6 +3251,52 @@ mod gui {
                                     activate_tab(&window, &mut tabs, &mut active_id, next_tid, split_tab_id, tbh, auto_sleep);
                                 }
                             }
+                        }
+                        BrowserEvent::PrevTab => {
+                            if tabs.len() > 1 {
+                                if let Some(pos) = tabs.iter().position(|t| t.id == active_id) {
+                                    let prev_pos = if pos == 0 { tabs.len() - 1 } else { pos - 1 };
+                                    let prev_tid = tabs[prev_pos].id;
+                                    let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                                    let tbh = current_toolbar_height(&store.borrow());
+                                    activate_tab(&window, &mut tabs, &mut active_id, prev_tid, split_tab_id, tbh, auto_sleep);
+                                }
+                            }
+                        }
+                        BrowserEvent::JumpToTab(idx) => {
+                            if !tabs.is_empty() {
+                                let target_idx = if idx >= 8 { tabs.len() - 1 } else { idx };
+                                if let Some(tid) = tabs.get(target_idx).map(|t| t.id) {
+                                    let auto_sleep = store.borrow().data.settings.auto_sleep_tabs;
+                                    let tbh = current_toolbar_height(&store.borrow());
+                                    activate_tab(&window, &mut tabs, &mut active_id, tid, split_tab_id, tbh, auto_sleep);
+                                }
+                            }
+                        }
+                        BrowserEvent::ToggleBookmarksBar => {
+                            let next = {
+                                let mut s = store.borrow_mut();
+                                s.data.settings.show_bookmarks_bar = !s.data.settings.show_bookmarks_bar;
+                                let val = s.data.settings.show_bookmarks_bar;
+                                let _ = s.save();
+                                val
+                            };
+                            let tbh = current_toolbar_height(&store.borrow());
+                            let logical = window.inner_size().to_logical::<f64>(window.scale_factor());
+                            let _ = toolbar.set_bounds(rect(0.0, 0.0, logical.width, tbh));
+                            layout_tabs(&window, &mut tabs, active_id, split_tab_id, tbh, true);
+                            toast = Some((
+                                if next { "Bookmarks bar shown" } else { "Bookmarks bar hidden" }.to_string(),
+                                false,
+                            ));
+                        }
+                        BrowserEvent::ToggleFullscreen => {
+                            is_fullscreen = !is_fullscreen;
+                            window.set_fullscreen(if is_fullscreen {
+                                Some(tao::window::Fullscreen::Borderless(None))
+                            } else {
+                                None
+                            });
                         }
                         BrowserEvent::ToggleMuteActive => {
                             if let Some(tab) = tabs.iter_mut().find(|t| t.id == active_id) {

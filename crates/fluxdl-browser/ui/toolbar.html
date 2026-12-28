@@ -397,17 +397,29 @@
   });
 
   window.addEventListener("keydown", (e) => {
-    if (e.altKey && e.key.toLowerCase() === "p") {
-      e.preventDefault(); send({ type: "toggle_pin" });
-    } else if (e.altKey && e.key.toLowerCase() === "m") {
-      e.preventDefault(); send({ type: "toggle_mute" });
-    } else if (e.altKey && e.key.toLowerCase() === "s") {
-      e.preventDefault(); send({ type: "toggle_split" });
+    const k = (e.key || "").toLowerCase();
+    if (e.key === "F5") {
+      e.preventDefault(); send({ type: "reload" });
+    } else if (e.key === "F6") {
+      e.preventDefault(); input.focus(); input.select();
+    } else if (e.key === "F11") {
+      e.preventDefault(); send({ type: "toggle_fullscreen" });
+    } else if (e.altKey) {
+      if (k === "p") { e.preventDefault(); send({ type: "toggle_pin" }); }
+      else if (k === "m") { e.preventDefault(); send({ type: "toggle_mute" }); }
+      else if (k === "s") { e.preventDefault(); send({ type: "toggle_split" }); }
+      else if (k === "d") { e.preventDefault(); input.focus(); input.select(); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); send({ type: "back" }); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); send({ type: "forward" }); }
     } else if (e.ctrlKey || e.metaKey) {
-      const k = e.key.toLowerCase();
       if (e.shiftKey && k === "t") { e.preventDefault(); send({ type: "reopen_tab" }); }
       else if (e.shiftKey && k === "n") { e.preventDefault(); send({ type: "new_incognito_tab" }); }
       else if (e.shiftKey && k === "a") { e.preventDefault(); send({ type: "open_switcher" }); }
+      else if (e.shiftKey && k === "b") { e.preventDefault(); send({ type: "toggle_bookmarks_bar" }); }
+      else if (e.shiftKey && k === "tab") { e.preventDefault(); send({ type: "prev_tab" }); }
+      else if (k === "tab" || e.key === "PageDown") { e.preventDefault(); send({ type: "next_tab" }); }
+      else if (e.key === "PageUp") { e.preventDefault(); send({ type: "prev_tab" }); }
+      else if (k >= "1" && k <= "9") { e.preventDefault(); send({ type: "jump_to_tab", index: Number(k) - 1 }); }
       else if (k === "=" || k === "+") { e.preventDefault(); send({ type: "zoom_in" }); }
       else if (k === "-") { e.preventDefault(); send({ type: "zoom_out" }); }
       else if (k === "0") { e.preventDefault(); send({ type: "zoom_reset" }); }
@@ -420,9 +432,7 @@
       else if (k === "h") { e.preventDefault(); send({ type: "open_page", page: "fluxdl://history" }); }
       else if (k === "b") { e.preventDefault(); send({ type: "open_page", page: "fluxdl://bookmarks" }); }
       else if (k === "j") { e.preventDefault(); send({ type: "downloads" }); }
-      else if (k === "tab") { e.preventDefault(); send({ type: "next_tab" }); }
-    } else if (e.key === "F5") {
-      e.preventDefault(); send({ type: "reload" });
+      else if (k === ",") { e.preventDefault(); send({ type: "open_page", page: "fluxdl://settings" }); }
     }
   });
 

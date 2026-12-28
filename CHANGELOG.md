@@ -2,6 +2,11 @@
 
 All notable changes to **Kestrel × Aegis** are documented here.
 
+## [0.8.4] - 2026-12-28
+### Fixed
+- **Full Native Keyboard Shortcuts (fixes `Ctrl+Shift+T`):** Added a native WebView2 `add_AcceleratorKeyPressed` hook on both the toolbar and every content tab so shortcuts work even inside iframes, video players, PDFs, or before JS loads — and fixed `ReopenClosedTab` to call `layout_tabs(...)` so reopened tabs are properly sized and visible.
+- **Added Missing Browser Shortcuts:** `Ctrl+Shift+Tab` / `Ctrl+PageUp` (previous tab), `Ctrl+PageDown` (next tab), `Ctrl+1..8` / `Ctrl+9` (jump to tab / last tab), `Alt+Left` / `Alt+Right` (back/forward), `Alt+D` / `F6` (focus address bar), `Ctrl+Shift+B` (toggle bookmarks bar), `Ctrl+,` (Settings), and `F11` (fullscreen).
+
 ## [0.8.3] - 2026-12-25
 ### Fixed
 - **Background Audio / YouTube Protection:** Both automatic (`TickEmber` idle & RAM threshold) and manual (`SleepBackgroundTabs`) tab sleeping now skip tabs actively playing audio (`!is_tab_playing_audio(t)`), plus manual sleep now respects pinned and split-view tabs.
